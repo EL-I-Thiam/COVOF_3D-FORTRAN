@@ -38,6 +38,8 @@ set(COVOF3D_CORE_SOURCES
     src/module_config.f90
     src/module_mesh_3d.f90
     src/module_fields_3d.f90
+    src/module_mpi_comm_3d.f90
+    src/module_vtk_writer_3d.f90
 )
 
 add_library(covof3d_core STATIC ${COVOF3D_CORE_SOURCES})
@@ -93,4 +95,28 @@ if(COVOF3D_ENABLE_TESTS)
             COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_mesh_fields_3d>
         )
     endforeach()
+
+    add_executable(test_mpi_comm_3d tests/test_mpi_comm_3d.f90)
+    target_compile_options(test_mpi_comm_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_mpi_comm_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 4 8 12)
+        add_test(
+            NAME s1_j2_mpi_comm_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_mpi_comm_3d>
+        )
+    endforeach()
+
+    add_executable(test_vtk_binary_3d tests/test_vtk_binary_3d.f90)
+    target_compile_options(test_vtk_binary_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_vtk_binary_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(
+        NAME s1_j2_vtk_binary_write_np8
+        COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} 8 $<TARGET_FILE:test_vtk_binary_3d>
+    )
+    add_test(
+        NAME s1_j2_vtk_binary_verify_python
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_vtk_binary_3d.py ${CMAKE_CURRENT_BINARY_DIR}/output_vtk_test_3d
+    )
+    set_tests_properties(s1_j2_vtk_binary_verify_python PROPERTIES DEPENDS s1_j2_vtk_binary_write_np8)
 endif()
