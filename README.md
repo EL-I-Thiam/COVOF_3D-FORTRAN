@@ -15,7 +15,7 @@
 
 ## Feuille de Route et Plan Semaine par Semaine
 
-Consulter la feuille de route complète et le calendrier de vérification sur 16 semaines dans :
+Consulter la feuille de route complète et le calendrier de vérification sur 4 semaines dans :
 - [`docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md`](docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md)
 
 ## Compilation et Test Rapide (Socle Semaine 0)
