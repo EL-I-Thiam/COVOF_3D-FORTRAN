@@ -1,0 +1,71 @@
+cmake_minimum_required(VERSION 3.20)
+project(COVOF_3D_FORTRAN LANGUAGES Fortran)
+
+# Exigence stricte : Fortran 2018 pur sans extensions non standard
+set(CMAKE_Fortran_STANDARD 2018)
+set(CMAKE_Fortran_STANDARD_REQUIRED ON)
+set(CMAKE_Fortran_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Type de build (Debug, Release, RelWithDebInfo)" FORCE)
+endif()
+
+find_package(MPI REQUIRED COMPONENTS Fortran)
+
+option(COVOF3D_STRICT_F18 "Activer la vérification stricte -std=f2018 -Wall -Wextra" ON)
+option(COVOF3D_ENABLE_TESTS "Activer les tests CTest" ON)
+
+set(COVOF3D_FLAGS "")
+if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
+    if(COVOF3D_STRICT_F18)
+        list(APPEND COVOF3D_FLAGS -std=f2018 -fimplicit-none -Wall -Wextra -Wimplicit-interface)
+    endif()
+    set(CMAKE_Fortran_FLAGS_RELEASE "-O3 -march=native -funroll-loops")
+    set(CMAKE_Fortran_FLAGS_DEBUG "-O0 -g -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow")
+elseif(CMAKE_Fortran_COMPILER_ID MATCHES "Intel|IntelLLVM")
+    if(COVOF3D_STRICT_F18)
+        list(APPEND COVOF3D_FLAGS -stand f18 -warn all)
+    endif()
+    set(CMAKE_Fortran_FLAGS_RELEASE "-O3 -xHost")
+    set(CMAKE_Fortran_FLAGS_DEBUG "-O0 -g -check all -traceback -fpe0")
+endif()
+
+set(COVOF3D_CORE_SOURCES
+    src/module_precision.f90
+)
+
+add_library(covof3d_core STATIC ${COVOF3D_CORE_SOURCES})
+target_compile_options(covof3d_core PRIVATE ${COVOF3D_FLAGS})
+target_link_libraries(covof3d_core PUBLIC MPI::MPI_Fortran)
+set_target_properties(covof3d_core PROPERTIES
+    Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
+)
+target_include_directories(covof3d_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/modules")
+
+add_executable(covof3d_fortran src/covof3d_main.f90)
+target_compile_options(covof3d_fortran PRIVATE ${COVOF3D_FLAGS})
+target_link_libraries(covof3d_fortran PRIVATE covof3d_core MPI::MPI_Fortran)
+
+if(APPLE)
+    target_link_libraries(covof3d_fortran PRIVATE "-framework Accelerate")
+else()
+    find_package(LAPACK QUIET)
+    if(LAPACK_FOUND)
+        target_link_libraries(covof3d_fortran PRIVATE LAPACK::LAPACK)
+    endif()
+endif()
+
+set_target_properties(covof3d_fortran PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin"
+)
+
+if(COVOF3D_ENABLE_TESTS)
+    enable_testing()
+    add_executable(test_f18_mpi_smoke tests/test_f18_mpi_smoke.f90)
+    target_compile_options(test_f18_mpi_smoke PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_f18_mpi_smoke PRIVATE covof3d_core MPI::MPI_Fortran)
+    add_test(
+        NAME smoke_f18_mpi_4ranks
+        COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 $<TARGET_FILE:test_f18_mpi_smoke>
+    )
+endif()

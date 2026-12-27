@@ -1,0 +1,33 @@
+# Fortran modules, submodules and objects
+*.mod
+*.smod
+*.o
+*.a
+*.so
+*.dylib
+
+# Build directories and executables
+/build/
+/bin/
+CMakeCache.txt
+CMakeFiles/
+Testing/
+CTestTestfile.cmake
+cmake_install.cmake
+Makefile
+
+# OS and editor files
+.DS_Store
+*.swp
+*~
+
+# Simulation output directories (VTK and CSV runs)
+output*/
+*.vtr
+*.pvtr
+*.vtk
+*.csv
+!docs/**/*.csv
+
+__pycache__/
+*.pyc
