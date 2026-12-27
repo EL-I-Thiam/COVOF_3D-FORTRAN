@@ -32,6 +32,12 @@ endif()
 
 set(COVOF3D_CORE_SOURCES
     src/module_precision.f90
+    src/module_constants.f90
+    src/module_eos.f90
+    src/module_json.f90
+    src/module_config.f90
+    src/module_mesh_3d.f90
+    src/module_fields_3d.f90
 )
 
 add_library(covof3d_core STATIC ${COVOF3D_CORE_SOURCES})
@@ -61,11 +67,30 @@ set_target_properties(covof3d_fortran PROPERTIES
 
 if(COVOF3D_ENABLE_TESTS)
     enable_testing()
+
     add_executable(test_f18_mpi_smoke tests/test_f18_mpi_smoke.f90)
     target_compile_options(test_f18_mpi_smoke PRIVATE ${COVOF3D_FLAGS})
     target_link_libraries(test_f18_mpi_smoke PRIVATE covof3d_core MPI::MPI_Fortran)
     add_test(
-        NAME smoke_f18_mpi_4ranks
+        NAME s0_smoke_f18_mpi_4ranks
         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 $<TARGET_FILE:test_f18_mpi_smoke>
     )
+
+    add_executable(test_eos_config_3d tests/test_eos_config_3d.f90)
+    target_compile_options(test_eos_config_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_eos_config_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    add_test(
+        NAME s1_j1_eos_config_json_3d
+        COMMAND $<TARGET_FILE:test_eos_config_3d>
+    )
+
+    add_executable(test_mesh_fields_3d tests/test_mesh_fields_3d.f90)
+    target_compile_options(test_mesh_fields_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_mesh_fields_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 3 8 12)
+        add_test(
+            NAME s1_j1_mesh_fields_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_mesh_fields_3d>
+        )
+    endforeach()
 endif()
