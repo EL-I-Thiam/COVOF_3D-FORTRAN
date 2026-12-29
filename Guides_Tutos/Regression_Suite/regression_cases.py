@@ -926,4 +926,116 @@ def build_regression_cases() -> List[Dict[str, Any]]:
         },
     })
 
+    # -------------------------------------------------------------------------
+    # VINCENT JCP (2014) — R17 : Décomposition tensorielle 4-viscosités (SVP,
+    #                            NVL3) sur sphère rigide en cisaillement Couette
+    # -------------------------------------------------------------------------
+    bc_couette = {
+        "left":   {"type": "PERIODIC"}, "right": {"type": "PERIODIC"},
+        "bottom": {"type": "DIRICHLET", "u": -0.5, "v": 0.0, "w": 0.0},
+        "top":    {"type": "DIRICHLET", "u":  0.5, "v": 0.0, "w": 0.0},
+        "back":   {"type": "FREE_SLIP"}, "front": {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R17",
+        "week": 3,
+        "group": "G3_VINCENT_TENSORIAL_SVP",
+        "quick": True,
+        "title": "Vincent JCP14 Tenseur 4-visc SVP (NVL3, rotation rigide sphere) & MPI",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "tensorial_rigid_sphere",
+        "params": {
+            "max_d_ratio": 0.05,
+            "omega_range": [-0.75, -0.25],
+            "max_div": 5.0e-5,
+            "parity_tol": 1.0e-7,
+        },
+        "config": {
+            "case_name": "R17_vincent_tensorial_svp_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_two_phase": True,
+                "enable_convection": False,
+                "viscous_model": "TENSORIAL",
+                "tensorial_nvl": "NVL3",
+                "kappa_ratio": 2.0, "zeta_ratio": 2.0, "eta_ratio": 1.0,
+                "fluid1": {"rho": 1.0, "mu": 1000.0, "eos": "INCOMPRESSIBLE"},
+                "fluid2": {"rho": 1.0, "mu": 1.0, "eos": "INCOMPRESSIBLE"},
+            },
+            "initial_condition": {"type": "DROPLET", "xc": 0.5, "yc": 0.5, "zc": 0.5, "r0": 0.22},
+            "time": {"dt": 1.0, "t_final": 4.0, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_couette,
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-9,
+                "max_iter": 300,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 4, "log_interval": 2, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # VINCENT C&F (2004) / JCP (2014) — R18 : AAL / 3AL + Projection correctrice
+    #                                         + Décomposition tensorielle (Poiseuille)
+    # -------------------------------------------------------------------------
+    bc_pois_aal = {
+        "left":   {"type": "PERIODIC"}, "right": {"type": "PERIODIC"},
+        "bottom": {"type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0},
+        "top":    {"type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0},
+        "back":   {"type": "FREE_SLIP"}, "front": {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R18",
+        "week": 3,
+        "group": "G3_VINCENT_AAL_3AL_3D",
+        "quick": True,
+        "title": "Vincent C&F04/JCP14 3AL + Proj correctrice + Tenseur (Poiseuille) & MPI",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "poiseuille_plane",
+        "params": {
+            "gx": 0.8,
+            "mu": 0.1,
+            "ly": 1.0,
+            "max_rel_l2": 0.03,
+            "max_div": 1.0e-11,
+            "parity_tol": 1.0e-8,
+        },
+        "config": {
+            "case_name": "R18_vincent_aal_3al_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 12, "ny": 16, "nz": 8, "lx": 1.0, "ly": 1.0, "lz": 0.5},
+            "physics": {
+                "enable_convection": False,
+                "viscous_model": "TENSORIAL",
+                "gx": 0.8, "gy": 0.0, "gz": 0.0,
+                "fluid1": {"rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE"},
+            },
+            "time": {"dt": 0.5, "t_final": 8.0, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_pois_aal,
+            "solver": {
+                "type": "AAL",
+                "aal_mode": "ALGEBRAIC",
+                "aal_projection_corrector": True,
+                "k_aal": 50.0,
+                "uzawa_iter": 3,
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "RB_SSOR",
+                "use_precond": True,
+                "tol": 1.0e-9,
+                "max_iter": 300,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 16, "log_interval": 8, "write_csv_history": True},
+        },
+    })
+
     return cases

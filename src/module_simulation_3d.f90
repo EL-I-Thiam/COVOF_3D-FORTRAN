@@ -99,7 +99,8 @@ contains
                                      scalar_phi=need_phi, &
                                      sediment=cfg%sediment%enabled, &
                                      turbulence=cfg%turbulence%enabled, &
-                                     biofilm=cfg%biofilm%enabled)
+                                     biofilm=cfg%biofilm%enabled, &
+                                     tensorial=(cfg%viscous_model == VISCOUS_TENSORIAL))
 
     this%fields%u   = cfg%ic_u
     this%fields%v   = cfg%ic_v
@@ -119,6 +120,9 @@ contains
        if (cfg%turbulence%enabled) call update_turbulence_viscosity_3d(this%fields, this%mesh, this%config)
        call compute_face_densities_3d(this%fields, this%mesh)
        call compute_edge_viscosities_3d(this%fields, this%mesh)
+    end if
+    if (cfg%viscous_model == VISCOUS_TENSORIAL) then
+       call compute_tensorial_viscosities_3d(this%fields, this%mesh, this%config)
     end if
     if (cfg%compressible) then
        call comp3d_init_fields(this%fields, this%mesh, this%config)
@@ -420,6 +424,9 @@ contains
     end if
     call compute_face_densities_3d(this%fields, this%mesh)
     call compute_edge_viscosities_3d(this%fields, this%mesh)
+    if (this%config%viscous_model == VISCOUS_TENSORIAL) then
+       call compute_tensorial_viscosities_3d(this%fields, this%mesh, this%config)
+    end if
 
     if (this%config%adaptative_al .or. this%config%solver_type == SOLVER_AAL .or. &
         this%config%solver_type == SOLVER_CAAL) then
@@ -462,7 +469,7 @@ contains
        lin_iters = it_k + it_p
 
     case default
-       ! AL / AAL / C-AAL avec boucle d'Uzawa
+       ! AL / AAL / C-AAL avec boucle d'Uzawa (Vincent et al. C&F 2004 Éq. 10 & JCP 2014 Éq. 8)
        do uz = 1_ip, max(1_ip, this%config%uzawa_iter)
           call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, x_vec)
           call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, rhs_vec)
@@ -472,6 +479,11 @@ contains
           call this%ns_solver%update_pressure_al(this%mesh, this%config, this%fields, dt, max_div)
           if (max_div <= this%config%uzawa_tol) exit
        end do
+       ! Étape 3 optionnelle (Vincent et al. 2004 §2.2) : projection correctrice sur sous-espace à div nulle
+       if (this%config%aal_projection_corrector .and. (.not. this%config%compressible)) then
+          call this%solve_standard_projection(dt, it_p, max_div)
+          lin_iters = lin_iters + it_p
+       end if
     end select
 
     ! Étape 7 Compressible (El Ouafa Fluids 2024 Éq. 13) ou Énergie Boussinesq Incompressible

@@ -50,4 +50,27 @@ Les implémentations monolithiques et préconditionnées de **COVOF-3D** sépare
 ### 3.2 Cas de Régression End-to-End Release (`R15` & `R16`, `np=4` + Parité `np=1`)
 
 - **`R15` (`G3_ELOUAFA_INCOMP_BT_PCD`)** : Cavité 3D `MONOLITHIC + GMRES + AB2 + BT_PCD_GMG` (BGS 4-GMG) — `u_min = -0.15163`, parité MPI `np=1` vs `np=4` exacte à **`0.00e+00`**, $\max|\nabla\cdot\mathbf{u}| = 1{,}91\times 10^{-8}$ en `1,22 s`.
-- **`R16` (`G3_ELOUAFA_COMP_SOD_3D`)** : Tube de Sod 3D `MONOLITHIC + BiCGSTAB + BT_SBP_GMG + SSP-RK3 + Énergie totale` — plateau $p^* = 0{,}3069$ (exact $0{,}3031$, **1,2 %**), $u^* = 0{,}9585$ (exact $0{,}9274$, **3,3 %**), conservation masse $|\Delta M|/M_0 = \mathbf{0{,}00\times 10^0}$, parité MPI `np=1` vs `np=4` à **`7.77e-16`** en `0,54 s`.
+- **`R16` (`G3_ELOUAFA_COMP_SOD_3D`)** : Tube de Sod 3D `MONOLITHIC + BiCGSTAB + BT_SBP_GMG + SSP-RK3 + Énergie totale` — plateau $p^* = 0{,}3069$ (exact $0{,}3031$, **1,2 %**), $u^* = 0{,}9585$ (exact $0{,}9274$, **3,3 %**), conservation masse $|\Delta M|/M_0 = \mathbf{0{,}00\times 10^0}$, parité MPI `np=1` vs `np=4` à **`7.77e-16`** en `0,53 s`.
+
+---
+
+## 4. Décomposition Tensorielle (Vincent *et al.*, *JCP* 2014) & Conformité AAL / 3AL (Vincent *et al.*, *C&F* 2004)
+
+### 4.1 Décomposition Optionnelle du Tenseur Visqueux en 4 Viscosités (`VISCOUS_TENSORIAL`, défaut = `VISCOUS_NEWTONIAN`)
+Conformément à **Caltagirone & Vincent (2001)** et **Vincent *et al.*** (*J. Comput. Phys.* **256**, 2014, §2.3.1 & §2.3.3, Éq. 5–7 & Éq. 22) :
+$$\sigma_{ij} = \bigl(-p + \lambda_v\,\nabla\cdot\mathbf{u}\bigr)\delta_{ij} + \kappa_v\,\Lambda_{ij} + \zeta_v\,\Theta_{ij} - \eta_v\,\Gamma_{ij}$$
+- **Option par défaut** : `physics.viscous_model = "NEWTONIAN"` (chemin rapide inchangé, zéro allocation supplémentaire).
+- **Option tensorielle** : `physics.viscous_model = "TENSORIAL"` alloue `lambda_v, kappa_v` aux centres de cellules et `zeta_xy/xz/yz, eta_xy/xz/yz` sur les **3 grilles duales d'arêtes** via $C_\mu = \frac{1}{4}\sum_{N=1}^4 C_N$ (Éq. 22), avec les **4 lois visqueuses numériques** (`NVL1` discontinue, `NVL2` arithmétique, `NVL3` harmonique [défaut], `NVL4` mixte Benkenida-Magnaudet).
+- **Cohérence complète** : opérateur *matrix-free* (`ns_apply_system_matrix_3d`), parois Dirichlet tangentielles (`ns_assemble_rhs_3d`), 3 GMG vitesse (`ns_assemble_precond_blocks_3d`), et blocs croisés BGS (`apply_Fvw/Fuw/Fuv_3d`).
+
+### 4.2 Audit et Corrections de Conformité AAL (*C&F* 2004) & 3AL (*JCP* 2014)
+1. **Activation automatique** : `solver.type = "AAL"` ou `"CAAL"` active désormais automatiquement `adaptative_al = true` (y compris en API Fortran directe).
+2. **Suppression du plancher `max(cfg%r_al, r_val)`** : le plancher constant `r_al = 500` écrasait la phase légère (air) en reproduisant le défaut SAL d'Éq. (11) de Vincent *et al.* (2004). Désormais $r_{\text{heavy}}/r_{\text{light}} = \mathbf{1000{,}0}$ sur contraste $1000:1$.
+3. **Équation (14) complète (`aal_mode = "PHYSICAL"`)** : intègre les **6 échelles physiques** (inertie $\rho L_0^2/t_0$, convection $\rho u_0 L_0$, gravité $\rho L_0^2\|\mathbf{g}\|/u_0$, pression $|\nabla p|L_0^2/u_0$ ou $p_0 L_0/u_0$, viscosité $\mu_{\text{eff}}$ / tensorielle, tension superficielle $\sigma/u_0$ sur la bande d'interface) + Darcy-Brinkman $\mu_{\text{eff}}L_0^2/K_{\text{perm}}$.
+4. **Variante algébrique `3AL` (`aal_mode = "ALGEBRAIC"`, *JCP* 2014 Éq. 10)** : $r_i = K\max_j|A_{ij}|/(\Delta V/h_{\min}^2)$ scannant les coefficients locaux sans paramètre d'échelle *a priori*.
+5. **Étape 3 optionnelle (`solver.aal_projection_corrector = true`)** : projection correctrice post-Uzawa (*C&F* 2004 §2.2) portant $\max|\nabla\cdot\mathbf{u}|$ à $\sim 10^{-14}$.
+
+### 4.3 Résultats Vérifiés (`test_tensorial_aal_3d` `np=1, 8` & `R17`–`R18`)
+- **T1 (Équivalence exacte `TENSORIAL` vs `NEWTONIAN`)** : $\max|\Delta \mathbf{u}| = \mathbf{2{,}22\times 10^{-16}}$, $\max|\Delta p| = \mathbf{2{,}22\times 10^{-16}}$ (1 ULP).
+- **T2 / `R17` (SVP `NVL3`, sphère solide $\mu_s/\mu_f = 1000$ en Couette 3D)** : $D_{\text{sol}}/D_{\text{flu}} = \mathbf{0{,}0097}$ ($<1\%$), rotation rigide libre $\omega_z = \mathbf{-0{,}339}$, parité MPI **`3.00e-12`**, $\max|\nabla\cdot\mathbf{u}| = 2{,}82\times 10^{-9}$.
+- **T3 / `R18` (AAL physique & 3AL algébrique + projection correctrice + tenseur)** : $r_{\text{heavy}}/r_{\text{light}} = \mathbf{1000{,}0}$ (physique et 3AL), sensibilité capillaire $r_{\text{if}}: 6{,}27\times 10^4 \to 1{,}20\times 10^6$, erreur $L_2$ Poiseuille **`8.01e-03`** (0,80 %), $\max|\nabla\cdot\mathbf{u}| = \mathbf{4{,}45\times 10^{-14}}$, parité MPI **`0.00e+00`**.

@@ -284,6 +284,16 @@ module module_config
      real(dp)    :: rho1 = 1.0_dp, mu1 = 1.0e-3_dp
      real(dp)    :: rho2 = 1.0_dp, mu2 = 1.0e-3_dp
 
+     ! Décomposition tensorielle du tenseur visqueux (Vincent JCP 2014 / Caltagirone & Vincent 2001)
+     ! Option par défaut : VISCOUS_NEWTONIAN (forme newtonienne classique mu*(grad u + grad u^T))
+     integer(ip) :: viscous_model    = VISCOUS_NEWTONIAN
+     integer(ip) :: tensorial_nvl    = NVL_HARMONIC
+     real(dp)    :: kappa_ratio      = 2.0_dp
+     real(dp)    :: zeta_ratio       = 2.0_dp
+     real(dp)    :: eta_ratio        = 1.0_dp
+     real(dp)    :: lambda_ratio     = 0.0_dp
+     logical     :: has_lambda_ratio = .false.
+
      ! Compressible / All-Mach
      logical           :: compressible               = .false.
      character(len=32) :: flow_regime                = "INCOMPRESSIBLE"
@@ -355,6 +365,8 @@ module module_config
      integer(ip) :: max_iter      = 300_ip
      real(dp)    :: r_al          = 100.0_dp
      logical     :: adaptative_al = .false.
+     integer(ip) :: aal_mode      = AAL_PHYSICAL
+     logical     :: aal_projection_corrector = .false.
      real(dp)    :: k_aal         = 100.0_dp
      real(dp)    :: uzawa_tol     = 1.0e-12_dp
      real(dp)    :: l0_ref = 0.0_dp, t0_ref = 0.0_dp, u0_ref = 0.0_dp, p0_ref = 0.0_dp
@@ -606,6 +618,36 @@ contains
     call json_get_real(buf, "physics.gy",    cfg%gy,    0.0_dp)
     call json_get_real(buf, "physics.gz",    cfg%gz,    0.0_dp)
 
+    ! Option décomposition tensorielle (défaut = NEWTONIAN)
+    call json_get_string(buf, "physics.viscous_model", tmp_str, "NEWTONIAN")
+    select case (trim(tmp_str))
+    case ("TENSORIAL", "SVP", "ITPM", "SPLIT_VISCOUS", "CALTAGIRONE_VINCENT")
+       cfg%viscous_model = VISCOUS_TENSORIAL
+    case default
+       cfg%viscous_model = VISCOUS_NEWTONIAN
+    end select
+    call json_get_string(buf, "physics.tensorial_nvl", tmp_str, "NVL3")
+    select case (trim(tmp_str))
+    case ("NVL1", "DISCONTINUOUS", "HEAVISIDE")
+       cfg%tensorial_nvl = NVL_DISCONTINUOUS
+    case ("NVL2", "ARITHMETIC")
+       cfg%tensorial_nvl = NVL_ARITHMETIC
+    case ("NVL4", "MIXED", "BENKENIDA_MAGNAUDET")
+       cfg%tensorial_nvl = NVL_MIXED
+    case default
+       cfg%tensorial_nvl = NVL_HARMONIC
+    end select
+    call json_get_real(buf, "physics.kappa_ratio", cfg%kappa_ratio, 2.0_dp)
+    call json_get_real(buf, "physics.zeta_ratio",  cfg%zeta_ratio,  2.0_dp)
+    call json_get_real(buf, "physics.eta_ratio",   cfg%eta_ratio,   1.0_dp)
+    call json_get_real(buf, "physics.lambda_ratio", cfg%lambda_ratio, -9999.0_dp)
+    if (cfg%lambda_ratio > -9000.0_dp) then
+       cfg%has_lambda_ratio = .true.
+    else
+       cfg%has_lambda_ratio = .false.
+       cfg%lambda_ratio     = 0.0_dp
+    end if
+
     ! Fluides 1 & 2 + EOS
     call json_get_real(buf,   "physics.fluid1.rho",    cfg%rho1,    1.0_dp)
     call json_get_real(buf,   "physics.fluid1.mu",     cfg%mu1,     1.0e-3_dp)
@@ -844,8 +886,21 @@ contains
     call json_get_real(buf, "solver.tol",              cfg%tol,              1.0e-6_dp)
     call json_get_int(buf,  "solver.max_iter",         cfg%max_iter,         300_ip)
     call json_get_real(buf, "solver.r_al",             cfg%r_al,             100.0_dp)
-    call json_get_bool(buf, "solver.adaptative_al",    cfg%adaptative_al,    .false.)
+    call json_get_bool(buf, "solver.adaptative_al",    cfg%adaptative_al,    &
+                       (cfg%solver_type == SOLVER_AAL .or. cfg%solver_type == SOLVER_CAAL))
+    call json_get_string(buf, "solver.aal_mode", tmp_str, "PHYSICAL")
+    select case (trim(tmp_str))
+    case ("ALGEBRAIC", "3AL", "VINCENT_JCP")
+       cfg%aal_mode = AAL_ALGEBRAIC
+    case default
+       cfg%aal_mode = AAL_PHYSICAL
+    end select
+    call json_get_bool(buf, "solver.aal_projection_corrector", cfg%aal_projection_corrector, .false.)
     call json_get_real(buf, "solver.k_aal",            cfg%k_aal,            100.0_dp)
+    call json_get_real(buf, "solver.l0_ref",           cfg%l0_ref,           0.0_dp)
+    call json_get_real(buf, "solver.t0_ref",           cfg%t0_ref,           0.0_dp)
+    call json_get_real(buf, "solver.u0_ref",           cfg%u0_ref,           0.0_dp)
+    call json_get_real(buf, "solver.p0_ref",           cfg%p0_ref,           0.0_dp)
     call json_get_real(buf, "solver.uzawa_tol",        cfg%uzawa_tol,        1.0e-12_dp)
     call json_get_int(buf,  "solver.uzawa_iter",       cfg%uzawa_iter,       1_ip)
     call json_get_bool(buf, "solver.use_precond",      cfg%use_precond,      .true.)

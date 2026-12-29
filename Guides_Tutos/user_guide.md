@@ -15,7 +15,7 @@
 |---|---|---:|---|
 | **Semaine 1** | Socle MPI 3D, EOS, JSON, Halos 3-passes & 6-faces, VTK binaire `.pvtr`/`.vtr`, Multigrille Géométrique 3D (GMG), Navier-Stokes 3D (`MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`), Boussinesq thermique, Darcy-Brinkman 3D (`BOX`, `SPHERE`, `CYLINDER_X/Y/Z`, `SINUS_3D`, `ELLIPSOID`) | ✅ **Opérationnel & validé** | `bin/covof3d_fortran` (`17/17` CTest S1 + `R01..R06`) |
 | **Semaine 2** | Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), `SLIC`/`PLIC`/`ELVIRA-3D`/`LVIRA-3D`, advection `WEYMOUTH_YUE` / `CIAM` / `VOF_TVD` 3D, `sVOF` Helmholtz, tension superficielle CSF équilibrée + Height-Function 3D, **Marqueurs CVI 3D $H(\mathrm{div})$-conformes + RK2-Heun + courbure parabolique $6\times 6$ + VTK PolyData** | ✅ **Opérationnel & validé** | `module_interface_reconstruction_3d`, `module_markers_3d`, `module_interface_vof_3d` (`21/21` CTest + `R07..R10`) |
-| **Semaine 3** | Transport scalaire hybride **VSM-CVI 3D** ($H(\mathrm{div})$-conforme, FLIP, `SUBOCTANT_2X2X2`, `EULERIAN_TVD`), sédiments 3D (Richardson-Zaki, Krieger-Dougherty, Krone-Partheniades sur lit 2D), **LES 3D** (`WALE`, `VREMAN`, `SMAGORINSKY` + Van Driest + Nikuradse), **Biofilm poreux actif 3D** Paliers B0–B4 (Kozeny-Carman, Monod/Thiele, FCT 3D, Herschel-Bulkley/Carreau-Yasuda, sloughing von Mises 3D), **Conformité El Ouafa FC/BT** : préconditionneur `BT_PCD_GMG` (BGS 4-GMG + PCD Éq. 20–21, *C&F* 2023), linéarisations `ADAMS_BASHFORTH`/`NEWTON`, et noyau **Compressible *All-Mach* 3D** (SSP-RK3 + énergie totale + $-\frac{2}{3}\mu\nabla\cdot\mathbf{v}$, *Fluids* 2024) | ✅ **Opérationnel & validé** | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d`, `module_compressible_3d` (`27/27` CTest + `R11..R16`) |
+| **Semaine 3** | Transport scalaire hybride **VSM-CVI 3D**, sédiments 3D, **LES 3D**, **Biofilm poreux actif 3D** B0–B4, **Conformité El Ouafa FC/BT** (`BT_PCD_GMG`, `AB2`/`NEWTON`, **Compressible *All-Mach* 3D** SSP-RK3), **Décomposition tensorielle 4-viscosités SVP** (`NVL1`–`NVL4`, *Vincent JCP 2014*) & **AAL/3AL** (*Vincent C&F 2004*) | ✅ **Opérationnel & validé** | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d`, `module_compressible_3d` (`29/29` CTest + `R11..R18`) |
 | **Semaine 4** | Validation industrielle multiphysique complète (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM), profilage HPC, scaling fort/faible multi-nœuds, release `v1.0.0-alpha` | 🚧 *Prévu S4* | Campagne V&V finale |
 
 ---
@@ -84,6 +84,10 @@ COVOF-3D lit un fichier JSON standard (tolérant les commentaires `//` en ligne)
 | `physics.convective_linearization` | `"PICARD"`, `"ADAMS_BASHFORTH"`, `"NEWTON"` | Linéarisation temporelle de la convection |
 | `physics.gx`, `gy`, `gz` | réels (`0.0`) | Accélération volumique / gravité $(g_x, g_y, g_z)$ |
 | `physics.fluid1.rho`, `mu`, `eos` | `1.0`, `1e-3`, `"INCOMPRESSIBLE"` | Masse volumique, viscosité dynamique et EOS (`INCOMPRESSIBLE`, `LINEAR`, `IDEAL_GAS`, `NASG`) |
+| `physics.viscous_model` | `"NEWTONIAN"` *(défaut)*, `"TENSORIAL"` | Forme newtonienne classique ou décomposition 4-viscosités $(\lambda_v, \kappa_v, \zeta_v, \eta_v)$ (Vincent *JCP* 2014) |
+| `physics.tensorial_nvl` | `"NVL1"`, `"NVL2"`, `"NVL3"` *(défaut)*, `"NVL4"` | Loi visqueuse numérique SVP sur grilles duales $C_\mu$ (`DISCONTINUOUS`, `ARITHMETIC`, `HARMONIC`, `MIXED`) |
+| `physics.kappa_ratio`, `zeta_ratio`, `eta_ratio`, `lambda_ratio` | `2.0`, `2.0`, `1.0`, `0.0` (ou `-2/3` comp.) | Ratios multiplicatifs des 4 viscosités tensorielles par rapport à $\mu$ |
+| `solver.aal_mode`, `aal_projection_corrector` | `"PHYSICAL"` / `"ALGEBRAIC"` (`3AL`), `false` | AAL physique (Vincent *C&F* 2004 Éq. 14) ou algébrique 3AL (*JCP* 2014 Éq. 10) + projection correctrice étape 3 |
 | `physics.enable_energy` | `true` / `false` (`false`) | Active l'équation de température 3D + flottabilité Boussinesq |
 | `physics.Ra`, `Pr`, `T_ref`, `beta`, `Cp`, `k_thermal` | réels | Paramètres thermiques Boussinesq : force $-\rho\beta(T-T_{\text{ref}})\mathbf{g}$ |
 
@@ -365,6 +369,6 @@ Avant toute campagne de calcul, vérifiez votre installation avec la suite de r�
 
 ```bash
 cd Guides_Tutos/Regression_Suite
-./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07, R09, R11, R13, R15, R16)
-./run_regression.sh --mode full   # Suite complète S1+S2+S3+ElOuafa (16 cas end-to-end + parités MPI)
+./run_regression.sh --quick       # Contrôle rapide (< 15 s : R01..R03, R07, R09, R11, R13, R15..R18)
+./run_regression.sh --mode full   # Suite complète S1+S2+S3+ElOuafa+Vincent (18 cas end-to-end + parités MPI)
 ```

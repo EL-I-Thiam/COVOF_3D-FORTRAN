@@ -652,6 +652,48 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
         if err_u > params["max_rel_err"]:
             reasons.append(f"sod_u_star={u_star:.4f} (ecart {100.0*err_u:.1f}% > {100.0*params['max_rel_err']:.1f}%)")
 
+    elif check == "tensorial_rigid_sphere":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        dx, dy = field_data["dx"], field_data["dy"]
+        u_arr, v_arr, c_arr = field_data["u"], field_data["v"], field_data["C"]
+        d_sol = d_flu = om_sol = 0.0
+        n_sol = n_flu = 0
+        for k in range(nz):
+            for j in range(1, ny - 1):
+                for i in range(nx):
+                    ip1 = (i + 1) % nx
+                    im1 = (i - 1) % nx
+                    dudx = (u_arr[_idx(ip1, j, k, nx, ny)] - u_arr[_idx(im1, j, k, nx, ny)]) / (2.0 * dx)
+                    dvdy = (v_arr[_idx(i, j + 1, k, nx, ny)] - v_arr[_idx(i, j - 1, k, nx, ny)]) / (2.0 * dy)
+                    dudy = (u_arr[_idx(i, j + 1, k, nx, ny)] - u_arr[_idx(i, j - 1, k, nx, ny)]) / (2.0 * dy)
+                    dvdx = (v_arr[_idx(ip1, j, k, nx, ny)] - v_arr[_idx(im1, j, k, nx, ny)]) / (2.0 * dx)
+                    d_norm = math.sqrt(dudx * dudx + dvdy * dvdy + 0.5 * (dudy + dvdx) ** 2)
+                    om_z = 0.5 * (dvdx - dudy)
+                    cv = c_arr[_idx(i, j, k, nx, ny)]
+                    c_nb = min(
+                        c_arr[_idx(ip1, j, k, nx, ny)],
+                        c_arr[_idx(im1, j, k, nx, ny)],
+                        c_arr[_idx(i, j + 1, k, nx, ny)],
+                        c_arr[_idx(i, j - 1, k, nx, ny)],
+                    )
+                    if cv > 0.99 and c_nb > 0.99:
+                        d_sol += d_norm
+                        om_sol += om_z
+                        n_sol += 1
+                    elif cv < 0.01:
+                        d_flu += d_norm
+                        n_flu += 1
+        d_ratio = (d_sol / max(1, n_sol)) / max(1.0e-12, d_flu / max(1, n_flu))
+        om_mean = om_sol / max(1, n_sol)
+        metrics["svp_d_ratio"] = d_ratio
+        metrics["svp_omega_z"] = om_mean
+        if d_ratio > params["max_d_ratio"]:
+            reasons.append(f"svp_d_ratio={d_ratio:.4f} > {params['max_d_ratio']:.4f}")
+        om_lo, om_hi = params["omega_range"]
+        if not (om_lo <= om_mean <= om_hi):
+            reasons.append(f"svp_omega_z={om_mean:.4f} hors [{om_lo}, {om_hi}]")
+
     return len(reasons) == 0, metrics, reasons
 
 
@@ -666,7 +708,7 @@ def check_baseline_drift(
     ref = baseline[case_id]
     for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt",
                 "rel_l1_vof", "laplace_dp", "rel_l2_phi", "s_strat_ratio", "max_mu_t", "bio_phi_ratio",
-                "sod_p_star", "sod_u_star"):
+                "sod_p_star", "sod_u_star", "svp_d_ratio", "svp_omega_z"):
         if key in metrics and key in ref:
             v_cur = metrics[key]
             v_ref = ref[key]
@@ -733,6 +775,8 @@ def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool,
             parts.append(f"u_bio/u={m['bio_vel_ratio']:.3f}, phi_b/t={m['bio_phi_ratio']:.3f}, maxB={m['bio_max_B']:.3f}")
         if "sod_p_star" in m:
             parts.append(f"p*={m['sod_p_star']:.4f}, u*={m['sod_u_star']:.4f}, |dM|/M0={m['sod_rel_dm']:.2e}")
+        if "svp_omega_z" in m:
+            parts.append(f"D_s/f={m['svp_d_ratio']:.4f}, om_z={m['svp_omega_z']:.3f}")
         if "parity_max_diff" in m:
             parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
         parts.append(f"div={m.get('max_div', 0.0):.2e}")

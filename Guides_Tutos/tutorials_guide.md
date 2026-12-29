@@ -668,6 +668,38 @@ mpirun -np 4 ./bin/covof3d_fortran tuto12b_elouafa_sod_3d.json
 
 ---
 
+## Tutoriel 13 (T13) — Décomposition Tensorielle SVP (`Vincent JCP 2014`) & Lagrangien Augmenté Adaptatif (`AAL` / `3AL`)
+
+### 1. Objectif pédagogique
+Activer en option la **décomposition du tenseur visqueux en 4 viscosités** $(\lambda_v, \kappa_v, \zeta_v, \eta_v)$ sur grilles duales (`viscous_model = "TENSORIAL"`, lois `NVL1`–`NVL4`, la forme `"NEWTONIAN"` restant le défaut) ainsi que le **Lagrangien Augmenté Adaptatif** (`AAL` physique *C&F* 2004 ou `3AL` algébrique *JCP* 2014 avec projection correctrice étape 3) :
+1. **`R17` (SVP `NVL3`, sphère rigide en cisaillement de Couette 3D)** : vérifier que la pénalisation visqueuse scindée ($\mu_s/\mu_f = 1000$) annule le tenseur de déformation solide ($D_{\text{sol}}/D_{\text{flu}} < 1\%$) tout en autorisant la **rotation rigide libre** de la sphère ($\omega_z \approx -0{,}34$).
+2. **`R18` (`3AL` + Projection correctrice + Décomposition tensorielle sur Poiseuille 3D)** : vérifier la convergence $L_2 < 1\%$, la divergence machine $\sim 10^{-14}$ et la parité MPI bit-à-bit.
+
+### 2. Extrait JSON clé (Décomposition Tensorielle SVP `R17` & `3AL` `R18`)
+```json
+"physics": {
+  "enable_two_phase": true,
+  "viscous_model": "TENSORIAL",
+  "tensorial_nvl": "NVL3",
+  "kappa_ratio": 2.0, "zeta_ratio": 2.0, "eta_ratio": 1.0,
+  "fluid1": { "rho": 1.0, "mu": 1000.0, "eos": "INCOMPRESSIBLE" },
+  "fluid2": { "rho": 1.0, "mu": 1.0,    "eos": "INCOMPRESSIBLE" }
+},
+"solver": {
+  "type": "AAL",
+  "aal_mode": "ALGEBRAIC",
+  "aal_projection_corrector": true,
+  "k_aal": 50.0, "uzawa_iter": 3
+}
+```
+
+### 3. Résultats vérifiés (`test_tensorial_aal_3d` & `R17`–`R18`)
+- **Équivalence exacte `TENSORIAL` vs `NEWTONIAN` (`T1`)** : $\max|\Delta \mathbf{u}| = \mathbf{2{,}22\times 10^{-16}}$ (1 ULP).
+- **Sphère rigide en cisaillement 3D (`R17`, `np=4`)** : $D_{\text{sol}}/D_{\text{flu}} = \mathbf{0{,}0097}$, $\omega_z = \mathbf{-0{,}339}$, parité MPI **`3.00e-12`**, $\max|\nabla\cdot\mathbf{u}| = 2{,}82\times 10^{-9}$.
+- **Poiseuille 3D `3AL` + étape 3 (`R18`, `np=4`)** : erreur $L_2 = \mathbf{8{,}01\times 10^{-3}}$ (0,80 %), $\max|\nabla\cdot\mathbf{u}| = \mathbf{4{,}45\times 10^{-14}}$, **parité MPI exacte `0.00e+00`**.
+
+---
+
 # SEMAINE 4 — Sections Réservées (Mises à Jour Pas à Pas)
 
-- **Semaine 4 (T13–T14)** : seront renseignés lors de la validation multiphysique industrielle finale (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM) et de la campagne de scaling HPC.
+- **Semaine 4 (T14)** : sera renseigné lors de la validation multiphysique industrielle finale (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM) et de la campagne de scaling HPC.

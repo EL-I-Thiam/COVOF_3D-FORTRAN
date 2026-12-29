@@ -60,6 +60,12 @@ module module_fields_3d
      real(dp), allocatable :: mu_xz(:, :, :)    ! Arête (i+1/2, j, k+1/2)
      real(dp), allocatable :: mu_yz(:, :, :)    ! Arête (i, j+1/2, k+1/2)
 
+     ! --- Champs Optionnels Décomposition Tensorielle (Vincent JCP 2014) ---
+     real(dp), allocatable :: lambda_v(:, :, :) ! Viscosité de compression (centre)
+     real(dp), allocatable :: kappa_v(:, :, :)  ! Viscosité élongationnelle (centre)
+     real(dp), allocatable :: zeta_xy(:, :, :), zeta_xz(:, :, :), zeta_yz(:, :, :) ! Cisaillement pur (arêtes)
+     real(dp), allocatable :: eta_xy(:, :, :),  eta_xz(:, :, :),  eta_yz(:, :, :)  ! Rotation (arêtes)
+
      ! --- Tension Superficielle (CSF 3D / Height-Function / Marqueurs) ---
      real(dp), allocatable :: fx_sigma(:, :, :) ! Force capillaire face u [N/m^3]
      real(dp), allocatable :: fy_sigma(:, :, :) ! Force capillaire face v [N/m^3]
@@ -208,9 +214,9 @@ contains
   ! Rôle    : Alloue sélectivement les champs optionnels pour optimiser la RAM 3D.
   !=============================================================================
   subroutine allocate_optional_fields_3d(fields, compressible, markers, scalar_phi, &
-                                         sediment, turbulence, biofilm)
+                                         sediment, turbulence, biofilm, tensorial)
     type(flow_fields_3d_t), intent(inout) :: fields
-    logical, intent(in), optional :: compressible, markers, scalar_phi, sediment, turbulence, biofilm
+    logical, intent(in), optional :: compressible, markers, scalar_phi, sediment, turbulence, biofilm, tensorial
     integer(ip) :: nx, ny, nz
 
     nx = fields%nx; ny = fields%ny; nz = fields%nz
@@ -270,6 +276,19 @@ contains
           allocate(fields%inv_K(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
        end if
     end if
+
+    if (present(tensorial)) then
+       if (tensorial .and. .not. allocated(fields%kappa_v)) then
+          allocate(fields%lambda_v(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+          allocate(fields%kappa_v(0:nx+1, 0:ny+1, 0:nz+1),  source=0.0_dp)
+          allocate(fields%zeta_xy(0:nx+1, 0:ny+1, 0:nz+1),  source=0.0_dp)
+          allocate(fields%zeta_xz(0:nx+1, 0:ny+1, 0:nz+1),  source=0.0_dp)
+          allocate(fields%zeta_yz(0:nx+1, 0:ny+1, 0:nz+1),  source=0.0_dp)
+          allocate(fields%eta_xy(0:nx+1, 0:ny+1, 0:nz+1),   source=0.0_dp)
+          allocate(fields%eta_xz(0:nx+1, 0:ny+1, 0:nz+1),   source=0.0_dp)
+          allocate(fields%eta_yz(0:nx+1, 0:ny+1, 0:nz+1),   source=0.0_dp)
+       end if
+    end if
   end subroutine allocate_optional_fields_3d
 
   !=============================================================================
@@ -296,6 +315,14 @@ contains
     if (allocated(fields%mu_xy))             deallocate(fields%mu_xy)
     if (allocated(fields%mu_xz))             deallocate(fields%mu_xz)
     if (allocated(fields%mu_yz))             deallocate(fields%mu_yz)
+    if (allocated(fields%lambda_v))          deallocate(fields%lambda_v)
+    if (allocated(fields%kappa_v))           deallocate(fields%kappa_v)
+    if (allocated(fields%zeta_xy))           deallocate(fields%zeta_xy)
+    if (allocated(fields%zeta_xz))           deallocate(fields%zeta_xz)
+    if (allocated(fields%zeta_yz))           deallocate(fields%zeta_yz)
+    if (allocated(fields%eta_xy))            deallocate(fields%eta_xy)
+    if (allocated(fields%eta_xz))            deallocate(fields%eta_xz)
+    if (allocated(fields%eta_yz))            deallocate(fields%eta_yz)
     if (allocated(fields%fx_sigma))          deallocate(fields%fx_sigma)
     if (allocated(fields%fy_sigma))          deallocate(fields%fy_sigma)
     if (allocated(fields%fz_sigma))          deallocate(fields%fz_sigma)

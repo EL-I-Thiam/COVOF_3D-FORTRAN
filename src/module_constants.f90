@@ -58,11 +58,25 @@ module module_constants
   integer(ip), parameter, public :: CONV_CENTERED     = 2_ip
   integer(ip), parameter, public :: CONV_TVD_SUPERBEE = 3_ip
 
-  ! --- 8. Modèles de Viscosité Dynamique du Fluide ---
+  ! --- 8. Modèles de Viscosité Dynamique & Décomposition du Tenseur Visqueux ---
   integer(ip), parameter, public :: VISC_CONSTANT         = 1_ip
   integer(ip), parameter, public :: VISC_EXPONENTIAL      = 2_ip
   integer(ip), parameter, public :: VISC_HERSCHEL_BULKLEY = 3_ip
   integer(ip), parameter, public :: VISC_CARREAU_YASUDA   = 4_ip
+
+  ! Formulation du tenseur des contraintes visqueuses (Défaut = NEWTONIAN)
+  integer(ip), parameter, public :: VISCOUS_NEWTONIAN     = 0_ip
+  integer(ip), parameter, public :: VISCOUS_TENSORIAL     = 1_ip  ! Caltagirone & Vincent (2001) / Vincent JCP 2014
+
+  ! Lois visqueuses numériques SVP (Vincent et al., JCP 256, 2014, §2.3.3)
+  integer(ip), parameter, public :: NVL_DISCONTINUOUS     = 1_ip  ! NVL1 : Heaviside sur C et C_mu
+  integer(ip), parameter, public :: NVL_ARITHMETIC        = 2_ip  ! NVL2 : Moyenne arithmétique sur C et C_mu
+  integer(ip), parameter, public :: NVL_HARMONIC          = 3_ip  ! NVL3 : Moyenne harmonique sur C et C_mu
+  integer(ip), parameter, public :: NVL_MIXED             = 4_ip  ! NVL4 : Mixte Benkenida-Magnaudet (arith kappa / harm zeta,eta)
+
+  ! Variantes du Lagrangien Augmenté Adaptatif (Vincent C&F 2004 vs JCP 2014 3AL)
+  integer(ip), parameter, public :: AAL_PHYSICAL          = 1_ip  ! Vincent et al. C&F 2004 Éq. (14)
+  integer(ip), parameter, public :: AAL_ALGEBRAIC         = 2_ip  ! 3AL : Vincent et al. JCP 2014 Éq. (10)
 
   ! --- 9. Types de Configurations Initiales et Cas de Vérification 3D ---
   integer(ip), parameter, public :: IC_UNIFORM         = 1_ip
