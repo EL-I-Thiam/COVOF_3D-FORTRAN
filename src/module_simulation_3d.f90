@@ -425,6 +425,13 @@ contains
           if (diff_u < this%config%steady_state_tol) exit
        end if
     end do
+
+    ! Export VTK final garanti si le dernier pas n'était pas un multiple de vtk_interval
+    if (this%config%vtk_interval > 0_ip .and. step > 0_ip) then
+       if (mod(step, this%config%vtk_interval) /= 0_ip) then
+          call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+       end if
+    end if
   end subroutine sim3d_run
 
 end module module_simulation_3d

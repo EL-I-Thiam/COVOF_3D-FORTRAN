@@ -69,7 +69,8 @@ contains
        if (io_stat == 0_ip) then
           this%is_open = .true.
           write(this%csv_unit, '(A)') &
-               "step,time,dt,com_x,com_y,com_z,rise_velocity,bubble_volume,kinetic_energy,max_u,max_div,avg_rho_gas,avg_p_gas"
+               "step,time,dt,com_x,com_y,com_z,rise_velocity,bubble_volume,kinetic_energy," // &
+               "max_u,max_div,avg_rho_gas,avg_p_gas,mean_nusselt"
           flush(this%csv_unit)
        end if
     end if
@@ -413,8 +414,9 @@ contains
     end if
 
     if (mesh%rank == 0_ip .and. this%is_open) then
-       write(this%csv_unit, '(I0,12(",",ES18.10E3))') &
-            step, time, dt, cx, cy, cz, v_rise, vol_gas, ke, max_u, max_div, avg_rho_gas, avg_p_gas
+       write(this%csv_unit, '(I0,13(",",ES18.10E3))') &
+            step, time, dt, cx, cy, cz, v_rise, vol_gas, ke, max_u, max_div, &
+            avg_rho_gas, avg_p_gas, fields%mean_nusselt
        flush(this%csv_unit)
     end if
   end subroutine vtk3d_write_diagnostics

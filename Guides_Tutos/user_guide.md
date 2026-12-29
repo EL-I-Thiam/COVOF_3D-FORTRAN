@@ -1,0 +1,190 @@
+# Guide d'Utilisation — COVOF-3D (Fortran 2018 / MPI-3)
+
+> **Version documentaire** : État **Fin de Semaine 1 (S1-J5)** — mis à jour incrémentalement chaque semaine au fil de l'avancement du codage (Semaines 1 → 4).  
+> **Standard** : ISO Fortran 2018 pur (`-std=f2018 -Werror`), parallélisme distribué MPI-3 (`use mpi_f08`), zéro dépendance externe.
+
+---
+
+## 1. Présentation Générale et Matrice d'Avancement
+
+**COVOF-3D** (*Coupled Volume-Of-Fluid 3D*) est le solveur tridimensionnel haute fidélité en **Fortran 2018 parallèle pur**, conçu dans le prolongement direct de `COVOF_2D-FORTRAN` sur maillage cartésien décalé MAC 3D (*Marker-and-Cell*) et décomposition de domaine 3D `(px, py, pz)`.
+
+### État des Capacités par Semaine
+
+| Semaine | Domaine fonctionnel | Statut | Modules / Binaire |
+|---|---|---:|---|
+| **Semaine 1** | Socle MPI 3D, EOS, JSON, Halos 3-passes & 6-faces, VTK binaire `.pvtr`/`.vtr`, Multigrille Géométrique 3D (GMG), Navier-Stokes 3D (`MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`), Boussinesq thermique, Darcy-Brinkman 3D (`BOX`, `SPHERE`, `CYLINDER_X/Y/Z`, `SINUS_3D`, `ELLIPSOID`) | ✅ **Opérationnel & validé** | `bin/covof3d_fortran` (`17/17` CTest + `6/6` Régression) |
+| **Semaine 2** | Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), advection Weymouth-Yue 3D, SVOF Helmholtz 3D, tension superficielle CSF 3D, Marqueurs CVI-RK2 3D | 🚧 *Prévu S2* | `module_interface_reconstruction_3d`, `module_interface_vof_3d`, `module_markers_3d` |
+| **Semaine 3** | Transport scalaire VSM-CVI 3D, sédiments, turbulence LES 3D (WALE / Smagorinsky / Vreman), Biofilm EPS 3D (von Mises), Compressible *All-Mach* C-AAL / NASG 3D | 🚧 *Prévu S3* | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d` |
+| **Semaine 4** | Validation industrielle 3D complète, profilage HPC, scaling fort/faible multi-nœuds, documentation finale | 🚧 *Prévu S4* | Campagne V&V finale |
+
+---
+
+## 2. Prérequis, Compilation et Exécution
+
+### 2.1 Prérequis Système
+- **Compilateur Fortran 2018** : GNU Fortran `gfortran >= 11` (testé avec GCC `16.2.0`), Intel `ifx` ou LLVM `flang`.
+- **MPI-3 avec bindings `mpi_f08`** : Open MPI `>= 4.1` (testé avec Open MPI `5.0.11`) ou MPICH `>= 4.0`.
+- **Build & vérification** : `CMake >= 3.20`, `Python >= 3.10` (pour la suite de régression et la vérification VTK binaire).
+
+### 2.2 Compilation (Debug strict vs Release haute performance)
+
+```bash
+# 1. Mode Debug strict (développement & vérification : détecte dépassements, FPE, warnings)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_Fortran_FLAGS="-Werror"
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+
+# 2. Mode Release optimisé (production & benchmarks)
+cmake -S . -B build_release -DCMAKE_BUILD_TYPE=Release -DCMAKE_Fortran_FLAGS="-Werror"
+cmake --build build_release -j4
+```
+
+Le binaire principal est produit dans `bin/covof3d_fortran`.
+
+### 2.3 Lancer une Simulation 3D
+
+```bash
+# Exécution parallèle MPI 3D (ex. 4 rangs MPI : partitionnement automatique 2x2x1 ou explicite px,py,pz)
+mpirun -np 4 ./bin/covof3d_fortran mon_cas_3d.json
+```
+
+> **Conseil matériel (Apple Silicon M1/M2/M3 hybride P-cores / E-cores)** :
+> Sur une machine Apple M1 (4 P-cores + 4 E-cores), le meilleur débit MPI synchrone est obtenu avec **`mpirun -np 4`** (4 P-cores homogènes). Sur un nœud cluster Xeon/EPYC homogène, utilisez tous les cœurs physiques disponibles.
+
+---
+
+## 3. Référence Complète du Fichier JSON 3D
+
+COVOF-3D lit un fichier JSON standard (tolérant les commentaires `//` en ligne) via `src/module_json.f90` et `src/module_config.f90`. Les clés de la Semaine 1 sont détaillées ci-dessous.
+
+### 3.1 Structure Générale et Maillage (`mesh`)
+
+```json
+{
+  "case_name": "mon_cas_3d",
+  "mode": "NAVIER_STOKES",
+  "mesh": {
+    "nx": 32, "ny": 32, "nz": 32,
+    "lx": 1.0, "ly": 1.0, "lz": 1.0,
+    "px": 0, "py": 0, "pz": 0
+  }
+}
+```
+
+- `nx, ny, nz` : nombre global de cellules selon $X, Y, Z$. Pour une efficacité maximale du Multigrille Géométrique 3D (GMG), privilégiez des dimensions divisibles par $2^k$ (ex. $16, 24, 32, 48, 64, 128$).
+- `px, py, pz` : décomposition cartésienne MPI explicite (`0` = choix automatique optimal par `MPI_Dims_create`).
+
+### 3.2 Physique, Fluides et Thermique (`physics`)
+
+| Clé JSON | Valeurs / Défaut | Description |
+|---|---|---|
+| `physics.enable_convection` | `true` / `false` (`true`) | Active le terme convectif $(\mathbf{u}\cdot\nabla)\mathbf{u}$ |
+| `physics.convective_scheme` | `"UPWIND"`, `"CENTERED"`, `"TVD_SUPERBEE"` | Schéma spatial de convection 3D |
+| `physics.convective_linearization` | `"PICARD"`, `"ADAMS_BASHFORTH"`, `"NEWTON"` | Linéarisation temporelle de la convection |
+| `physics.gx`, `gy`, `gz` | réels (`0.0`) | Accélération volumique / gravité $(g_x, g_y, g_z)$ |
+| `physics.fluid1.rho`, `mu`, `eos` | `1.0`, `1e-3`, `"INCOMPRESSIBLE"` | Masse volumique, viscosité dynamique et EOS (`INCOMPRESSIBLE`, `LINEAR`, `IDEAL_GAS`, `NASG`) |
+| `physics.enable_energy` | `true` / `false` (`false`) | Active l'équation de température 3D + flottabilité Boussinesq |
+| `physics.Ra`, `Pr`, `T_ref`, `beta`, `Cp`, `k_thermal` | réels | Paramètres thermiques Boussinesq : force $-\rho\beta(T-T_{\text{ref}})\mathbf{g}$ |
+
+### 3.3 Conditions aux Limites sur les 6 Faces (`boundary_conditions`)
+
+Les 6 faces sont : `left` ($x=0$), `right` ($x=L_x$), `bottom` ($y=0$), `top` ($y=L_y$), `back` ($z=0$), `front` ($z=L_z$).
+
+| Clé par face | Valeurs supportées | Description |
+|---|---|---|
+| `type` | `"DIRICHLET"`, `"NEUMANN"`, `"PERIODIC"`, `"FREE_SLIP"` (alias `"SYMMETRY"`) | Condition hydrodynamique |
+| `u`, `v`, `w` | réels (`0.0`) | Composantes imposées en `DIRICHLET` |
+| `T_type` | `"DIRICHLET"`, `"NEUMANN"`, `"PERIODIC"` | Condition thermique (`enable_energy=true`) |
+| `T` | réel (`0.0`) | Température imposée si `T_type = "DIRICHLET"` |
+
+### 3.4 Obstacles Immgergés Darcy-Brinkman 3D (`obstacles`)
+
+Tableau JSON d'objets géométriques pénalisés par $-\frac{\mu}{K}\mathbf{u}$ (avec $K \le 10^{-12}$ pour un solide rigide imperméable, ou $K \sim 10^{-6}$ pour une pénalisation Brinkman douce) :
+
+```json
+"obstacles": [
+  { "type": "SPHERE",     "xc": 1.2, "yc": 1.0, "zc": 1.0, "radius": 0.2, "permeability": 1e-6 },
+  { "type": "BOX",        "x0": 0.2, "y0": 0.0, "z0": 0.2, "x1": 0.4, "y1": 0.5, "z1": 0.8, "permeability": 1e-12 },
+  { "type": "CYLINDER_Z", "xc": 0.5, "yc": 0.5, "radius": 0.15, "permeability": 1e-12 },
+  { "type": "ELLIPSOID",  "xc": 0.5, "yc": 0.5, "zc": 0.5, "rx": 0.2, "ry": 0.1, "rz": 0.15, "permeability": 1e-12 },
+  { "type": "SINUS_3D",   "y0": 0.08, "amplitude": 0.04, "wavelength_x": 0.25, "wavelength_z": 0.25, "permeability": 1e-12 }
+]
+```
+*(Sont également supportés `CYLINDER_X` et `CYLINDER_Y`.)*
+
+### 3.5 Intégration Temporelle (`time`) et Solveurs (`solver`)
+
+```json
+"time": {
+  "dt": 0.05,
+  "t_final": 5.0,
+  "adaptive_dt": false,
+  "cfl_max": 0.5,
+  "time_scheme": "GEAR"
+},
+"solver": {
+  "type": "MONOLITHIC",
+  "linear_solver": "BICGSTAB",
+  "precond_type": "BT_SBP_GMG",
+  "use_precond": true,
+  "tol": 1e-8,
+  "max_iter": 300,
+  "steady_state_tol": 0.0,
+  "multigrid": {
+    "enabled": true,
+    "max_levels": 6,
+    "nu_pre": 2,
+    "nu_post": 2,
+    "coarse_sweeps": 16,
+    "omega_smooth": 1.0
+  }
+}
+```
+
+#### Guide de choix rapide du couple Solveur / Préconditionneur (issu des benchmarks J5)
+
+| Cas d'usage | `solver.type` | `linear_solver` | `precond_type` | Performance observée ($64^3$, `np=4`) |
+|---|---|---|---|---|
+| **Monophasique / Thermique rapide** | `"STANDARD_PROJECTION"` | `"BICGSTAB2"` | `"BT_SBP_GMG"` | **600 ms/pas** ($\max|\nabla\cdot\mathbf{u}| \sim 10^{-7}$) |
+| **Monolithique couplé / Obstacles Brinkman** | `"MONOLITHIC"` | `"BICGSTAB"` (ou `"GMRES"`) | `"BT_SBP_GMG"` | **1167 ms/pas** (**2,94×** plus rapide que `BT-RB`) |
+| **Systèmes raides / futurs sauts VOF (S2+)** | `"MONOLITHIC"` | `"BICGSTAB2"` ou `"GMRES"` | `"BT_SBP_GMG"` | Stabilité accrue (MR(2) / Arnoldi) |
+| **Lagrangien augmenté classique** | `"AUGMENTED_LAGRANGIAN"` | `"BICGSTAB2"` | `"RB_SSOR"` | Utile sur petites grilles ou tests de comparaison |
+
+### 3.6 Sorties (`output`)
+
+```json
+"output": {
+  "directory": "output/mon_cas",
+  "vtk_interval": 10,
+  "log_interval": 5,
+  "write_csv_history": true
+}
+```
+*(L'alias `"output_dir"` de COVOF-2D est également reconnu.)*
+
+---
+
+## 4. Formats de Sortie et Visualisation (ParaView & Python)
+
+1. **Champs 3D binaires parallèles (`.pvtr` + `.vtr`)** :
+   - Chaque rang MPI `r` écrit un fichier rectiligne XML VTK **binaire brut** (`access='stream'`, *AppendedData raw* IEEE 754 LittleEndian) `<case>_p<r>_<step:06d>.vtr`.
+   - Le rang 0 assemble le fichier maître `<case>_<step:06d>.pvtr`.
+   - Ouvrez directement les fichiers `*.pvtr` dans **ParaView** (série temporelle reconnue automatiquement).
+   - Champs exportés : `PhaseIndicator`, `Pressure`, `Density`, `Viscosity`, `Divergence`, `Temperature`, `SolidMask`, `Velocity` (vecteur 3 composantes), et champs optionnels lorsqu'activés (`TurbulentViscosity`, `Scalar_Phi`, `Scalar_S`, `Biofilm_B`).
+   - Un export VTK final est automatiquement garanti si la simulation s'arrête par `steady_state_tol`.
+
+2. **Historique temporel CSV (`<case>_history.csv`)** :
+   - 14 colonnes : `step, time, dt, com_x, com_y, com_z, rise_velocity, bubble_volume, kinetic_energy, max_u, max_div, avg_rho_gas, avg_p_gas, mean_nusselt`.
+
+---
+
+## 5. Vérification et Régression Utilisateur
+
+Avant toute campagne de calcul, vérifiez votre installation avec la suite de régression intégrée :
+
+```bash
+cd Guides_Tutos/Regression_Suite
+./run_regression.sh --quick       # Contrôle rapide (< 10 s)
+./run_regression.sh --mode full   # Suite complète S1 (6 cas end-to-end + parité MPI)
+```

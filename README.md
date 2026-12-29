@@ -4,26 +4,33 @@
 [![MPI](https://img.shields.io/badge/MPI-MPI--3%20(mpi__f08)-green.svg)](https://www.open-mpi.org/)
 [![Build](https://img.shields.io/badge/Build-CMake%20%2B%20CTest-informational.svg)](https://cmake.org/)
 
-**COVOF 3D Fortran 2018** est la transposition et l'extension tridimensionnelle native de **COVOF 2D Fortran 2018**, développée exclusivement en **Fortran 2018 standard** (`-std=f2018`, `mpi_f08`, `iso_fortran_env`, `ieee_arithmetic`) avec parallélisme distribué **MPI-3** sur décomposition cartésienne 3D (`px × py × pz`).
+**COVOF 3D Fortran 2018** est la transposition et l'extension tridimensionnelle native de **COVOF 2D Fortran 2018**, développée exclusivement en **Fortran 2018 standard** (`-std=f2018 -Werror`, `mpi_f08`, `iso_fortran_env`, `ieee_arithmetic`) avec parallélisme distribué **MPI-3** sur décomposition cartésienne 3D (`px × py × pz`).
 
-## Capacités Cibles
+## État d'Avancement (Feuille de Route 4 Semaines)
 
-- **Navier-Stokes 3D sur grille MAC décalée** : Incompressible & faiblement compressible *All-Mach* (`MONOLITHIC`, `AAL`, `C-AAL`, `STANDARD_PROJECTION`), Gear/BDF2, Newton/AB2/Picard, pénalisation Darcy-Brinkman 3D.
-- **Capture d'interface VOF 3D & Marqueurs CVI 3D** : PLIC analytique exact (Scardovelli & Zaleski 2000), Youngs/ELVIRA-3D/LVIRA-3D, Weymouth-Yue 3D conservatif, sVOF Helmholtz, CSF Height-Function $3\times 3\times 7$, marqueurs lagrangiens CVI 3D ($H(\mathrm{div})$-conforme) et courbure parabolique locale 3D.
-- **Transport Scalaire VSM-CVI 3D, Sédiments, LES & Biofilm** : Particules volumiques VSM-CVI (`SUBOCTANT_2X2X2`), FCT conservatif 3D, sédiments & lits rugueux 3D (`ROUGH_BED_PEBBLES_3D`), LES 3D natif (`WALE`, `SMAGORINSKY`, `VREMAN`), biofilm poreux Darcy-Brinkman-Stokes + Monod + rhéologie viscoplastique 3D.
-- **Algèbre Linéaire & HPC** : Solveurs de Krylov *matrix-free* (`BiCGSTAB2`, `GMRES(m)`, `PCG`), préconditionneur par blocs triangulaires `BT-SBP` 3D avec **Multigrille Géométrique (GMG)** sur le complément de Schur, et exports parallèles VTK XML **binaire `access='stream'`**.
+- **Semaine 1 ✅ (Socle MPI 3D, GMG 3D, Navier-Stokes 3D, Thermique & Brinkman)** : `17/17` tests CTest Debug + `6/6` cas de régression end-to-end + validation physique & benchmark $64^3$ ($>1{,}05\text{M}$ DDLs).
+- **Semaine 2 🚧** : Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), Weymouth-Yue 3D, CSF, Marqueurs CVI-RK2 3D.
+- **Semaine 3 🚧** : VSM-CVI 3D, Sédiments, LES 3D (`WALE`, `SMAGORINSKY`, `VREMAN`), Biofilm EPS 3D, Compressible *All-Mach* C-AAL / NASG 3D.
+- **Semaine 4 🚧** : Validation multiphysique industrielle, profilage et scaling HPC.
 
-## Feuille de Route et Plan Semaine par Semaine
+## Documentation, Guides & Suite de Régression (`Guides_Tutos/` & `docs/`)
 
-Consulter la feuille de route complète et le calendrier de vérification sur 4 semaines dans :
-- [`docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md`](docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md)
+- **Guide d'Utilisation** : [`Guides_Tutos/user_guide.md`](Guides_Tutos/user_guide.md)
+- **Guide de Développement** : [`Guides_Tutos/dev_guide.md`](Guides_Tutos/dev_guide.md)
+- **Tutoriels Pas à Pas (évolutifs S1 → S4)** : [`Guides_Tutos/tutorials_guide.md`](Guides_Tutos/tutorials_guide.md)
+- **Suite de Régression Automatisée** : [`Guides_Tutos/Regression_Suite/README.md`](Guides_Tutos/Regression_Suite/README.md) (`./run_regression.sh`)
+- **Feuille de Route 4 Semaines** : [`docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md`](docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md)
+- **Rapport de Validation & Benchmarks S1-J5** : [`docs/RAPPORT_VALIDATION_J5_SEMAINE1.md`](docs/RAPPORT_VALIDATION_J5_SEMAINE1.md)
 
-## Compilation et Test Rapide (Socle Semaine 0)
+## Compilation, CTest & Suite de Régression
 
 ```bash
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-cmake --build . -j4
-ctest --output-on-failure
-mpirun -np 4 ../bin/covof3d_fortran
+# 1. Compilation Debug stricte + porte qualité unitaire CTest (17/17)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_Fortran_FLAGS="-Werror"
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+
+# 2. Suite de régression end-to-end en Release (compile bin/covof3d_fortran et vérifie R01..R06)
+cd Guides_Tutos/Regression_Suite
+./run_regression.sh --build --mode full
 ```

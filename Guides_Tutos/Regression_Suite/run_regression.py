@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Exécuteur automatisé de la suite de régression COVOF-3D (Fortran 2018 / MPI-3).
+
+Vérifie de bout en bout l'exécutable bin/covof3d_fortran sur tous les cas
+JSON de regression_cases.py :
+- Intégrité des exports binaires parallèles .pvtr/.vtr (access='stream')
+- Vérifications analytiques & physiques (Poiseuille plan & conduit, Cavité 3D,
+  Thermique Boussinesq Ra=1e4, Sphère Darcy-Brinkman, AL/RB-SSOR)
+- Contrôle de parité stricte MPI (np=1 vs np=4)
+- Comparaison automatique à baseline_metrics.json (détection de dérive)
+- Génération de reports/regression_report.md et reports/regression_results.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from regression_cases import REPO_ROOT, build_regression_cases
+
+SUITE_DIR = Path(__file__).resolve().parent
+CASES_DIR = SUITE_DIR / "cases"
+OUTPUT_DIR = SUITE_DIR / "output"
+REPORTS_DIR = SUITE_DIR / "reports"
+BASELINE_PATH = SUITE_DIR / "baseline_metrics.json"
+BINARY_PATH = REPO_ROOT / "bin" / "covof3d_fortran"
+
+
+# ---------------------------------------------------------------------------
+# Compilation optionnelle & lecture binaire .pvtr/.vtr / CSV
+# ---------------------------------------------------------------------------
+
+def rebuild_release() -> None:
+    build_dir = REPO_ROOT / "build_reg"
+    print(f"[BUILD] Compilation Release stricte dans {build_dir} ...", flush=True)
+    subprocess.run(
+        [
+            "cmake", "-S", str(REPO_ROOT), "-B", str(build_dir),
+            "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_Fortran_FLAGS=-Werror",
+        ],
+        check=True,
+    )
+    subprocess.run(["cmake", "--build", str(build_dir), "--target", "covof3d_fortran", "-j4"], check=True)
+
+
+def run_ctest_gate() -> Tuple[bool, float, str]:
+    build_dir = REPO_ROOT / "build"
+    if not (build_dir / "CTestTestfile.cmake").exists():
+        return False, 0.0, "Repertoire build/ absent (configurez d'abord CMake Debug)"
+    t0 = time.perf_counter()
+    proc = subprocess.run(
+        ["ctest", "--test-dir", str(build_dir), "--output-on-failure"],
+        capture_output=True,
+        text=True,
+    )
+    dt = time.perf_counter() - t0
+    ok = proc.returncode == 0
+    summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "no output"
+    return ok, dt, summary
+
+
+def parse_vtr_binary(vtr_path: Path) -> Tuple[Tuple[int, ...], Dict[str, List[Any]]]:
+    raw = vtr_path.read_bytes()
+    marker = b'<AppendedData encoding="raw">\n_'
+    idx = raw.find(marker)
+    if idx < 0:
+        raise ValueError(f"Balise AppendedData raw introuvable dans {vtr_path}")
+    xml_head = raw[:idx].decode("ascii") + "</VTKFile>"
+    root = ET.fromstring(xml_head)
+    appended = raw[idx + len(marker):]
+    piece = root.find("RectilinearGrid/Piece")
+    if piece is None:
+        raise ValueError(f"Piece VTR manquante dans {vtr_path}")
+    ext = tuple(int(v) for v in piece.attrib["Extent"].split())
+    arrays: Dict[str, List[Any]] = {}
+    for parent_tag in ("Coordinates", "CellData"):
+        node = piece.find(parent_tag)
+        if node is None:
+            continue
+        for da in node.findall("DataArray"):
+            name = da.attrib["Name"]
+            dtype = da.attrib["type"]
+            offset = int(da.attrib["offset"])
+            (nbytes,) = struct.unpack_from("<I", appended, offset)
+            start = offset + 4
+            if dtype == "Float64":
+                vals = list(struct.unpack_from(f"<{nbytes // 8}d", appended, start))
+            elif dtype == "Int32":
+                vals = list(struct.unpack_from(f"<{nbytes // 4}i", appended, start))
+            else:
+                raise ValueError(f"Type VTK non gere: {dtype}")
+            arrays[name] = vals
+    return ext, arrays
+
+
+def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any]]:
+    pvtrs = sorted(out_dir.glob("*.pvtr"))
+    if not pvtrs:
+        raise FileNotFoundError(f"Aucun fichier .pvtr trouve dans {out_dir}")
+    pvtr_path = pvtrs[-1]
+    root = ET.parse(pvtr_path).getroot()
+    pgrid = root.find("PRectilinearGrid")
+    if pgrid is None:
+        raise ValueError(f"PRectilinearGrid manquant dans {pvtr_path}")
+    whole = tuple(int(v) for v in pgrid.attrib["WholeExtent"].split())
+    nx_g, ny_g, nz_g = whole[1] - whole[0], whole[3] - whole[2], whole[5] - whole[4]
+
+    n_tot = nx_g * ny_g * nz_g
+    u_g = [0.0] * n_tot
+    v_g = [0.0] * n_tot
+    w_g = [0.0] * n_tot
+    p_g = [0.0] * n_tot
+    t_g = [0.0] * n_tot
+    mask_g = [0] * n_tot
+    dx = dy = dz = 0.0
+    n_pieces = 0
+
+    for piece in pgrid.findall("Piece"):
+        n_pieces += 1
+        src = out_dir / piece.attrib["Source"]
+        ext, arr = parse_vtr_binary(src)
+        xs, xe, ys, ye, zs, ze = ext
+        nx, ny, nz = xe - xs, ye - ys, ze - zs
+        if dx == 0.0 and len(arr["x_coords"]) > 1:
+            dx = arr["x_coords"][1] - arr["x_coords"][0]
+            dy = arr["y_coords"][1] - arr["y_coords"][0]
+            dz = arr["z_coords"][1] - arr["z_coords"][0]
+        vel = arr["Velocity"]
+        pres = arr["Pressure"]
+        temp = arr["Temperature"]
+        smask = arr["SolidMask"]
+        loc_idx = 0
+        for k in range(nz):
+            kg = zs + k
+            for j in range(ny):
+                jg = ys + j
+                for i in range(nx):
+                    ig = xs + i
+                    g_idx = ig + nx_g * (jg + ny_g * kg)
+                    u_g[g_idx] = vel[3 * loc_idx]
+                    v_g[g_idx] = vel[3 * loc_idx + 1]
+                    w_g[g_idx] = vel[3 * loc_idx + 2]
+                    p_g[g_idx] = pres[loc_idx]
+                    t_g[g_idx] = temp[loc_idx]
+                    mask_g[g_idx] = smask[loc_idx]
+                    loc_idx += 1
+
+    return (nx_g, ny_g, nz_g), {
+        "pvtr": pvtr_path.name,
+        "n_pieces": n_pieces,
+        "dx": dx, "dy": dy, "dz": dz,
+        "u": u_g, "v": v_g, "w": w_g, "p": p_g, "T": t_g, "mask": mask_g,
+    }
+
+
+def load_history_csv(out_dir: Path) -> List[Dict[str, float]]:
+    csvs = sorted(out_dir.glob("*_history.csv"))
+    if not csvs:
+        raise FileNotFoundError(f"Aucun *_history.csv dans {out_dir}")
+    rows: List[Dict[str, float]] = []
+    with csvs[0].open("r", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            rows.append({k: float(v) for k, v in row.items() if v is not None and v != ""})
+    if not rows:
+        raise ValueError(f"CSV vide : {csvs[0]}")
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Exécution d'un cas
+# ---------------------------------------------------------------------------
+
+def run_one_execution(
+    cfg: Dict[str, Any],
+    case_id: str,
+    tag: str,
+    np_procs: int,
+    timeout_s: int,
+) -> Tuple[bool, float, Path, str]:
+    if not BINARY_PATH.exists():
+        raise FileNotFoundError(f"Binaire introuvable : {BINARY_PATH} (lancez avec --build)")
+
+    CASES_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = OUTPUT_DIR / f"{case_id}_{tag}"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    run_cfg = json.loads(json.dumps(cfg))
+    out_blk = run_cfg.setdefault("output", {})
+    out_blk["directory"] = str(out_dir)
+    out_blk["case_name"] = f"{case_id}_{tag}"
+    # S'assurer qu'au moins un export VTK final est produit
+    t_final = float(run_cfg["time"]["t_final"])
+    dt = float(run_cfg["time"]["dt"])
+    n_steps = max(1, int(round(t_final / dt)))
+    if int(out_blk.get("vtk_interval", 0)) > n_steps:
+        out_blk["vtk_interval"] = n_steps
+
+    cfg_path = CASES_DIR / f"{case_id}_{tag}.json"
+    cfg_path.write_text(json.dumps(run_cfg, indent=2), encoding="utf-8")
+
+    cmd = ["mpirun", "-np", str(np_procs), str(BINARY_PATH), str(cfg_path)]
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        return False, time.perf_counter() - t0, out_dir, f"TIMEOUT ({timeout_s}s)"
+    elapsed = time.perf_counter() - t0
+    log = proc.stdout + ("\n" + proc.stderr if proc.stderr else "")
+    (out_dir / "run.log").write_text(log, encoding="utf-8")
+    return proc.returncode == 0, elapsed, out_dir, log
+
+
+# ---------------------------------------------------------------------------
+# Validateurs analytiques et physiques
+# ---------------------------------------------------------------------------
+
+def _idx(i: int, j: int, k: int, nx: int, ny: int) -> int:
+    return i + nx * (j + ny * k)
+
+
+def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[bool, Dict[str, float], List[str]]:
+    check = case["check"]
+    params = case["params"]
+    reasons: List[str] = []
+    rows = load_history_csv(out_dir)
+    last = rows[-1]
+
+    metrics: Dict[str, float] = {
+        "steps": float(int(round(last["step"]))),
+        "time": last["time"],
+        "kinetic_energy": last["kinetic_energy"],
+        "max_u": last["max_u"],
+        "max_div": last["max_div"],
+    }
+    if "mean_nusselt" in last:
+        metrics["mean_nusselt"] = last["mean_nusselt"]
+
+    # Tous les champs doivent être finis
+    for k, val in metrics.items():
+        if not math.isfinite(val):
+            reasons.append(f"Metrique non finie {k}={val}")
+
+    # Vérifier le VTK binaire si présent
+    pvtrs = sorted(out_dir.glob("*.pvtr"))
+    field_data: Optional[Dict[str, Any]] = None
+    dims: Optional[Tuple[int, int, int]] = None
+    if pvtrs:
+        dims, field_data = load_latest_pvtr(out_dir)
+        if field_data["n_pieces"] != np_procs:
+            reasons.append(f"PVTR pieces={field_data['n_pieces']} != np={np_procs}")
+
+    if "max_div" in params and metrics["max_div"] > params["max_div"]:
+        reasons.append(f"max_div={metrics['max_div']:.3e} > {params['max_div']:.3e}")
+
+    if check == "poiseuille_planar":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        gx, mu, ly = params["gx"], params["mu"], params["ly"]
+        dy = field_data["dy"]
+        err2 = 0.0
+        ref2 = 0.0
+        for k in range(nz):
+            for j in range(ny):
+                yc = (j + 0.5) * dy
+                u_ex = (gx / (2.0 * mu)) * yc * (ly - yc)
+                for i in range(nx):
+                    u_num = field_data["u"][_idx(i, j, k, nx, ny)]
+                    err2 += (u_num - u_ex) ** 2
+                    ref2 += u_ex ** 2
+        rel_l2 = math.sqrt(err2 / max(1.0e-30, ref2))
+        metrics["rel_l2_u"] = rel_l2
+        if rel_l2 > params["max_rel_l2"]:
+            reasons.append(f"rel_l2_u={rel_l2:.4e} > {params['max_rel_l2']:.4e}")
+
+    elif check == "poiseuille_duct":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        gx, mu, ly, lz = params["gx"], params["mu"], params["ly"], params["lz"]
+        dy, dz = field_data["dy"], field_data["dz"]
+        err2 = 0.0
+        ref2 = 0.0
+        for k in range(nz):
+            zc = (k + 0.5) * dz
+            for j in range(ny):
+                yc = (j + 0.5) * dy
+                # Série de Fourier 3D exacte en conduit rectangulaire [0,ly] x [0,lz]
+                s_val = 0.0
+                for n_odd in range(1, 30, 2):
+                    kn = n_odd * math.pi / ly
+                    arg_num = kn * (zc - 0.5 * lz)
+                    arg_den = 0.5 * kn * lz
+                    if arg_den < 50.0:
+                        ratio = math.cosh(arg_num) / math.cosh(arg_den)
+                    else:
+                        ratio = math.exp(abs(arg_num) - arg_den)
+                    s_val += (1.0 / (n_odd ** 3)) * (1.0 - ratio) * math.sin(kn * yc)
+                u_ex = (4.0 * gx * ly * ly / (mu * (math.pi ** 3))) * s_val
+                for i in range(nx):
+                    u_num = field_data["u"][_idx(i, j, k, nx, ny)]
+                    err2 += (u_num - u_ex) ** 2
+                    ref2 += u_ex ** 2
+        rel_l2 = math.sqrt(err2 / max(1.0e-30, ref2))
+        metrics["rel_l2_u"] = rel_l2
+        if rel_l2 > params["max_rel_l2"]:
+            reasons.append(f"rel_l2_u={rel_l2:.4e} > {params['max_rel_l2']:.4e}")
+
+    elif check == "cavity_3d":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        ic, kc = nx // 2, nz // 2
+        u_min = min(field_data["u"][_idx(ic, j, kc, nx, ny)] for j in range(ny))
+        metrics["u_min_centerline"] = u_min
+        lo, hi = params["umin_range"]
+        if not (lo <= u_min <= hi):
+            reasons.append(f"u_min={u_min:.5f} hors [{lo}, {hi}]")
+
+    elif check == "thermal_cavity_3d":
+        nu_val = metrics.get("mean_nusselt", 0.0)
+        nu_ref = params["nu_ref"]
+        rel_err = abs(nu_val - nu_ref) / nu_ref
+        metrics["nu_rel_err"] = rel_err
+        if rel_err > params["nu_rel_tol"]:
+            reasons.append(f"Nu={nu_val:.4f} (ecart {100.0*rel_err:.2f}% > {100.0*params['nu_rel_tol']:.1f}%)")
+
+    elif check == "brinkman_sphere_3d":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        mask = field_data["mask"]
+        solid_cells = 0
+        interior_cells = 0
+        max_u_solid = 0.0
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
+                    idx = _idx(i, j, k, nx, ny)
+                    if mask[idx] != 0:
+                        solid_cells += 1
+                        # Cellule strictement intérieure : toutes les 6 faces MAC sont solides
+                        if 0 < i < nx - 1 and 0 < j < ny - 1 and 0 < k < nz - 1:
+                            is_int = (
+                                mask[_idx(i - 1, j, k, nx, ny)] != 0
+                                and mask[_idx(i + 1, j, k, nx, ny)] != 0
+                                and mask[_idx(i, j - 1, k, nx, ny)] != 0
+                                and mask[_idx(i, j + 1, k, nx, ny)] != 0
+                                and mask[_idx(i, j, k - 1, nx, ny)] != 0
+                                and mask[_idx(i, j, k + 1, nx, ny)] != 0
+                            )
+                            if is_int:
+                                interior_cells += 1
+                                spd = math.sqrt(
+                                    field_data["u"][idx] ** 2
+                                    + field_data["v"][idx] ** 2
+                                    + field_data["w"][idx] ** 2
+                                )
+                                max_u_solid = max(max_u_solid, spd)
+        metrics["solid_cells"] = float(solid_cells)
+        metrics["interior_solid_cells"] = float(interior_cells)
+        metrics["max_u_solid"] = max_u_solid
+        if solid_cells < params["min_solid_cells"]:
+            reasons.append(f"solid_cells={solid_cells} < {params['min_solid_cells']}")
+        if interior_cells < params.get("min_interior_cells", 1):
+            reasons.append(f"interior_solid_cells={interior_cells} < {params.get('min_interior_cells', 1)}")
+        if max_u_solid > params["max_solid_speed"]:
+            reasons.append(f"max_u_solid_interior={max_u_solid:.3e} > {params['max_solid_speed']:.3e}")
+
+    return len(reasons) == 0, metrics, reasons
+
+
+def check_baseline_drift(
+    case_id: str,
+    metrics: Dict[str, float],
+    baseline: Dict[str, Any],
+) -> List[str]:
+    if case_id not in baseline:
+        return []
+    drifts: List[str] = []
+    ref = baseline[case_id]
+    for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt"):
+        if key in metrics and key in ref:
+            v_cur = metrics[key]
+            v_ref = ref[key]
+            denom = max(1.0e-10, abs(v_ref))
+            rel = abs(v_cur - v_ref) / denom
+            if rel > 1.0e-3:
+                drifts.append(f"derive baseline {key}: {v_cur:.6g} vs {v_ref:.6g} ({100.0*rel:.3f}%)")
+    return drifts
+
+
+# ---------------------------------------------------------------------------
+# Rapport Markdown & point d'entrée CLI
+# ---------------------------------------------------------------------------
+
+def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool, float, str]]) -> None:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    passed = sum(1 for r in results if r["passed"])
+    total = len(results)
+    tot_time = sum(r["elapsed_s"] for r in results)
+
+    lines = [
+        "# Rapport de Régression Automatisée — COVOF-3D (Fortran 2018 / MPI-3)",
+        "",
+        f"- **Date** : {ts}",
+        f"- **Binaire** : `bin/covof3d_fortran`",
+        f"- **Statut global** : **{passed}/{total} cas PASS** (temps cumulé : `{tot_time:.2f} s`)",
+    ]
+    if ctest_res is not None:
+        c_ok, c_dt, c_msg = ctest_res
+        lines.append(f"- **Porte CTest Debug** : `{'PASS' if c_ok else 'FAIL'}` ({c_dt:.1f} s) — `{c_msg}`")
+    lines += [
+        "",
+        "| ID | Sem. | Groupe | `np` | Temps | Statut | Métriques clés |",
+        "|---:|:---:|---|---:|---:|:---:|---|",
+    ]
+
+    for r in results:
+        m = r["metrics"]
+        parts = []
+        if "rel_l2_u" in m:
+            parts.append(f"rel_L2={m['rel_l2_u']:.3e}")
+        if "u_min_centerline" in m:
+            parts.append(f"u_min={m['u_min_centerline']:.5f}")
+        if "mean_nusselt" in m and m["mean_nusselt"] > 0.0:
+            parts.append(f"Nu={m['mean_nusselt']:.4f}")
+        if "max_u_solid" in m:
+            parts.append(f"u_sol={m['max_u_solid']:.2e} ({int(m['solid_cells'])} cells)")
+        if "parity_max_diff" in m:
+            parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
+        parts.append(f"div={m.get('max_div', 0.0):.2e}")
+        status = "PASS" if r["passed"] else "FAIL"
+        lines.append(
+            f"| **{r['id']}** | S{r['week']} | `{r['group']}` | {r['np']} | {r['elapsed_s']:.2f} s | **{status}** | {', '.join(parts)} |"
+        )
+
+    failures = [r for r in results if not r["passed"]]
+    if failures:
+        lines += ["", "## Détail des échecs"]
+        for r in failures:
+            lines.append(f"- **{r['id']}** ({r['title']}) : " + " ; ".join(r["reasons"]))
+
+    (REPORTS_DIR / "regression_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (REPORTS_DIR / "regression_results.json").write_text(
+        json.dumps({"timestamp": ts, "passed": passed, "total": total, "results": results}, indent=2),
+        encoding="utf-8",
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Suite de regression automatisee COVOF-3D")
+    parser.add_argument("--mode", choices=["quick", "full"], default="full")
+    parser.add_argument("--quick", action="store_true", help="Raccourci pour --mode quick")
+    parser.add_argument("--week", type=int, default=0, help="Filtrer sur une semaine specifique (1..4)")
+    parser.add_argument("--cases", type=str, default="", help="Liste CSV d'identifiants (ex: R01,R03)")
+    parser.add_argument("--build", action="store_true", help="Recompile covof3d_fortran en Release avant execution")
+    parser.add_argument("--with-ctest", action="store_true", help="Execute aussi la suite unitaire CTest Debug")
+    parser.add_argument("--update-baseline", action="store_true", help="Met a jour baseline_metrics.json")
+    args = parser.parse_args()
+
+    mode = "quick" if args.quick else args.mode
+    if args.build:
+        rebuild_release()
+
+    ctest_res: Optional[Tuple[bool, float, str]] = None
+    if args.with_ctest:
+        print("[CTEST] Execution de la suite unitaire Fortran Debug ...", flush=True)
+        ctest_res = run_ctest_gate()
+        print(f"[CTEST] {'PASS' if ctest_res[0] else 'FAIL'} ({ctest_res[1]:.1f}s) : {ctest_res[2]}", flush=True)
+
+    all_cases = build_regression_cases()
+    selected = []
+    wanted_ids = {s.strip().upper() for s in args.cases.split(",") if s.strip()} if args.cases else set()
+    for c in all_cases:
+        if wanted_ids and c["id"].upper() not in wanted_ids:
+            continue
+        if args.week > 0 and c["week"] != args.week:
+            continue
+        if not wanted_ids and mode == "quick" and not c["quick"]:
+            continue
+        selected.append(c)
+
+    if not selected:
+        print("Aucun cas de regression selectionne.", file=sys.stderr)
+        return 2
+
+    baseline: Dict[str, Any] = {}
+    if BASELINE_PATH.exists() and not args.update_baseline:
+        baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+
+    results: List[Dict[str, Any]] = []
+    new_baseline: Dict[str, Any] = dict(baseline)
+
+    print(f"=== COVOF-3D Regression Suite ({mode}, {len(selected)} cas) ===", flush=True)
+    for case in selected:
+        cid = case["id"]
+        np_p = int(case["np"])
+        print(f"  -> {cid} [S{case['week']}, np={np_p}] {case['title']} ...", end=" ", flush=True)
+        ok_run, elapsed, out_dir, _ = run_one_execution(case["config"], cid, f"np{np_p}", np_p, int(case["timeout_s"]))
+        reasons: List[str] = []
+        metrics: Dict[str, float] = {}
+        if not ok_run:
+            reasons.append(f"Execution MPI np={np_p} echouee (voir {out_dir / 'run.log'})")
+        else:
+            ok_chk, metrics, chk_reasons = evaluate_case(case, out_dir, np_p)
+            if not ok_chk:
+                reasons.extend(chk_reasons)
+
+        # Contrôle de parité MPI np=1 vs np=N si demandé
+        if not reasons and case.get("parity_np1", False):
+            ok_1, el_1, out_1, _ = run_one_execution(case["config"], cid, "np1", 1, int(case["timeout_s"]))
+            elapsed += el_1
+            if not ok_1:
+                reasons.append(f"Execution parite np=1 echouee (voir {out_1 / 'run.log'})")
+            else:
+                ok_c1, m1, r1 = evaluate_case(case, out_1, 1)
+                if not ok_c1:
+                    reasons.extend([f"[np=1] {x}" for x in r1])
+                else:
+                    tol_p = float(case["params"].get("parity_tol", 1.0e-8))
+                    max_diff = 0.0
+                    for k in ("kinetic_energy", "max_u", "u_min_centerline"):
+                        if k in metrics and k in m1:
+                            max_diff = max(max_diff, abs(metrics[k] - m1[k]))
+                    metrics["parity_max_diff"] = max_diff
+                    if max_diff > tol_p:
+                        reasons.append(f"Ecart parite MPI np=1/np={np_p} : {max_diff:.3e} > {tol_p:.3e}")
+
+        if not reasons and not args.update_baseline:
+            reasons.extend(check_baseline_drift(cid, metrics, baseline))
+
+        passed = len(reasons) == 0
+        if passed:
+            new_baseline[cid] = metrics
+        status_str = "PASS" if passed else "FAIL"
+        print(f"{status_str} ({elapsed:.2f}s)", flush=True)
+        if not passed:
+            for rsn in reasons:
+                print(f"       [!] {rsn}", flush=True)
+
+        results.append({
+            "id": cid,
+            "week": case["week"],
+            "group": case["group"],
+            "title": case["title"],
+            "np": np_p,
+            "elapsed_s": round(elapsed, 3),
+            "passed": passed,
+            "metrics": metrics,
+            "reasons": reasons,
+        })
+
+    if args.update_baseline and all(r["passed"] for r in results):
+        BASELINE_PATH.write_text(json.dumps(new_baseline, indent=2) + "\n", encoding="utf-8")
+        print(f"[BASELINE] Mise a jour enregistree dans {BASELINE_PATH}", flush=True)
+
+    write_reports(results, ctest_res)
+    n_pass = sum(1 for r in results if r["passed"])
+    print(f"=== BILAN : {n_pass}/{len(results)} PASS | Rapport : {REPORTS_DIR / 'regression_report.md'} ===", flush=True)
+
+    all_ok = (n_pass == len(results)) and (ctest_res is None or ctest_res[0])
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

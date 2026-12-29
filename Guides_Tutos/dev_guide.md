@@ -1,0 +1,114 @@
+# Guide de Développement — COVOF-3D (Fortran 2018 / MPI-3)
+
+> **Public cible** : Développeurs et chercheurs contribuant au noyau **COVOF-3D** au fil des 4 semaines de la feuille de route.  
+> **État documenté** : **Fin de Semaine 1 (S1-J5)** — mis à jour à chaque jalon hebdomadaire.
+
+---
+
+## 1. Principes Architecturaux & Standard Fortran 2018 Strict
+
+COVOF-3D est intégralement écrit en **ISO Fortran 2018** et **MPI-3 (`use mpi_f08`)**, sans aucune dépendance C/C++ ni bibliothèque externe (PETSc/Hypre/HDF5) dans le cœur de calcul.
+
+### Règles de Conformité Obligatoires (Porte CI / CMake)
+Tout fichier `.f90` du dépôt doit compiler **sans le moindre avertissement** sous :
+- **Debug** : `-std=f2018 -fimplicit-none -Wall -Wextra -Wimplicit-interface -Werror -g -O0 -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow`
+- **Release** : `-std=f2018 -fimplicit-none -Wall -Wextra -Wimplicit-interface -Werror -O3 -march=native -funroll-loops`
+
+### Pièges Fortran 2018 / `gfortran` à Éviter (Retours d'Expérience S1)
+1. **Limite de 132 colonnes** : `-std=f2018 -Werror` rejette toute ligne dépassant 132 caractères (`-Werror=line-truncation`). Toujours couper avec `&`.
+2. **Aliasing `INTENT(IN)` / `INTENT(OUT)` interdit** : ne jamais passer la même variable en entrée et en sortie (ex. `call json_get_real(buf, key, x, x)` → copier d'abord `def_r = x`).
+3. **Évaluation stricte de `merge(a, b, mask)`** : Fortran évalue **toujours** `a` et `b` avant le test ; ne jamais utiliser `merge` pour protéger un indice hors bornes (utiliser `if/else`, sinon `-fcheck=all` échoue).
+4. **Insensibilité à la casse des symboles** : ne jamais nommer une variable locale identiquement à une constante de module (ex. `obs_box` vs `OBS_BOX`, `ap` vs `aP`).
+5. **Piège `SIGILL` sur Apple Silicon ARM64** : sous `-ffpe-trap=invalid,zero,overflow`, tout débordement numérique déclenche `SIGILL` (signal 4). Les récurrences Krylov (ex. MR(2) dans `BiCGSTAB(2)`) doivent être **normalisées** pour être invariantes d'échelle.
+6. **Politique Zero-Allocation dans les boucles chaudes** : les tampons de communication MPI (`halo_buffers_3d_t`) et les niveaux du Multigrille (`mg_level_3d_t`) sont pré-alloués une seule fois à l'initialisation.
+
+---
+
+## 2. Cartographie des Modules (`src/` — 14 fichiers `.f90` à fin S1)
+
+| Ordre CMake | Fichier `.f90` | Types / Procédures Clés | Responsabilité |
+|---:|---|---|---|
+| 1 | `module_precision.f90` | `dp`, `sp`, `ip`, `i4`, `i8` | Kinds portables (`iso_fortran_env`, IEEE 754 `real64`). |
+| 2 | `module_constants.f90` | `PI`, `BC_*`, `SOLVER_*`, `LINEAR_*`, `PRECOND_*`, `OBS_*`, `IC_*`, `EOS_*` | Constantes physiques et énumérations 3D entières. |
+| 3 | `module_eos.f90` | `eos_parse_type`, `eos_compute_chi_T`, `eos_compute_density`, `eos_compute_temperature`, `eos_compute_sound_speed` | Lois d'état `pure elemental` (`INCOMPRESSIBLE`, `LINEAR`, `IDEAL_GAS`, `NASG`). |
+| 4 | `module_json.f90` | `json_read_file`, `json_get_*`, `json_find_array_slice`, `json_extract_objects` | Parser JSON autonome avec suivi de profondeur et filtrage `//` respectant les chaînes. |
+| 5 | `module_config.f90` | `config_t`, `bc_t`, `obstacle_3d_t`, `multigrid_config_t`, `load_config_from_json`, `eval_von_mises_stress_3d` | Conteneur complet de configuration 3D (S1 → S4) et rhéologie pure. |
+| 6 | `module_mesh_3d.f90` | `mesh_3d_t`, `init_mesh_3d`, `x_center/y_center/z_center`, `is_in_obstacle_3d` | Topologie cartésienne MPI-3 `MPI_Cart_create(px,py,pz)`, équilibrage exact des restes, 6 voisins, prédicats géométriques 3D. |
+| 7 | `module_fields_3d.f90` | `flow_fields_3d_t`, `halo_buffers_3d_t`, `allocate_optional_fields_3d`, `compute_face_densities_3d`, `compute_edge_viscosities_3d` | Stockage SoA contigu `(0:nx+1, 0:ny+1, 0:nz+1)` + 3 arêtes visqueuses `mu_xy, mu_xz, mu_yz` + tampons halos pré-alloués. |
+| 8 | `module_mpi_comm_3d.f90` | `exchange_halos_scalar_3d` (3-passes), `exchange_halos_6faces_3d` (1 `Waitall`), `accumulate_cell_halo_3d`, `exchange_tvd_second_ring_3d`, `apply_*_bc_3d`, `global_*` | Toutes les primitives MPI-3 (`mpi_f08`) et les 6 faces de conditions aux limites. |
+| 9 | `module_vtk_writer_3d.f90` | `vtk_writer_3d_t` (`init`, `write_step`, `write_diagnostics`, `finalize`) | Export parallèle binaire brut `.vtr`/`.pvtr` (`access='stream'`) + `_history.csv` (14 colonnes). |
+| 10 | `module_multigrid_3d.f90` | `mg_3d_t`, `mg_init_3d`, `mg_update_operator_3d`, `mg_vcycle_3d`, `mg_destroy_3d` | Multigrille Géométrique 3D V-cycle, semi-grossissement par axe, RB-GS à parité globale `(i_g+j_g+k_g) mod 2`. |
+| 11 | `module_navier_stokes_3d.f90` | `navier_stokes_3d_t`, `ns_apply_system_matrix_3d`, `ns_assemble_rhs_3d`, `ns_assemble_precond_blocks_3d`, `ns_solve_energy_3d`, `ns_compute_mean_nusselt_hot_wall_3d` | Opérateur MAC 3D *matrix-free*, tenseur visqueux 3D complet, Darcy-Brinkman 3D, Schur 7-points + GMG, Boussinesq. |
+| 12 | `module_linear_solvers_3d.f90` | `solve_linear_system_3d`, `solve_bicgstab2_3d`, `solve_bicgstab_3d`, `solve_cg_3d`, `solve_gmres_3d`, `solve_poisson_3d`, `apply_preconditioner_3d` | Solveurs de Krylov distribués et préconditionneurs (`JACOBI`, `RB_SSOR`, `BT_SBP`, `BT_SBP_GMG`). |
+| 13 | `module_simulation_3d.f90` | `simulation_3d_t` (`init`, `init_from_config`, `step_navier_stokes`, `solve_standard_projection`, `run`, `destroy`) | Chef d'orchestre temporel, pas de temps adaptatif CFL, export final garanti. |
+| 14 | `covof3d_main.f90` | `program covof3d_main` | Point d'entrée CLI MPI-3. |
+
+### Graphe de Dépendances (Semaine 1 → Extensions Semaines 2–3)
+
+```text
+module_precision -> module_constants -> module_eos
+                                     -> module_json -> module_config
+                                     -> module_mesh_3d -> module_fields_3d -> module_mpi_comm_3d
+                                                                                 |
+                         +-------------------------------+-----------------------+-------------------+
+                         |                               |                                           |
+                         v                               v                                           v
+               module_vtk_writer_3d             module_multigrid_3d                       [S2] module_interface_*_3d
+                                                         |                                [S3] module_scalar_vsm_3d
+                                                         v                                [S3] module_turbulence_3d
+                                              module_navier_stokes_3d                     [S3] module_biofilm_3d
+                                                         |
+                                                         v
+                                              module_linear_solvers_3d
+                                                         |
+                                                         v
+                                              module_simulation_3d -> covof3d_main
+```
+
+---
+
+## 3. Conventions Numériques MAC 3D et Parallélisme MPI
+
+### 3.1 Indexation Uniforme `(0:nx+1, 0:ny+1, 0:nz+1)`
+Tous les tableaux 3D (`p`, `C`, `u`, `v`, `w`, `mu_xy`, `mu_xz`, `mu_yz`) partagent la même enveloppe mémoire *column-major* `(0:nx_local+1, 0:ny_local+1, 0:nz_local+1)` afin de simplifier la vectorisation et les échanges de halos :
+- **Cellule `(i, j, k)`** : centrée en $(x_i^c, y_j^c, z_k^c)$ pour $i \in [1, n_x]$, $j \in [1, n_y]$, $k \in [1, n_z]$.
+- **Faces vitesse décalées** :
+  - `u(i, j, k)` : face Ouest de la cellule `(i, j, k)` ; les DDLs propres d'un rang vont jusqu'à `u_nx = nx_local + 1` sur le bord Est physique (sinon `nx_local`).
+  - `v(i, j, k)` : face Sud ; `v_ny = ny_local + 1` sur le bord Nord physique.
+  - `w(i, j, k)` : face Arrière ; `w_nz = nz_local + 1` sur le bord Avant physique.
+- **Arêtes visqueuses harmoniques** (nécessaires pour les termes croisés $\partial_y(\mu \partial_x v)$, $\partial_z(\mu \partial_x w)$, $\partial_z(\mu \partial_y w)$ du tenseur visqueux 3D) :
+  - `mu_xy(i, j, k)` : moyenne harmonique 4-cellules à $(i-\frac{1}{2}, j-\frac{1}{2}, k)$.
+  - `mu_xz(i, j, k)` : moyenne harmonique 4-cellules à $(i-\frac{1}{2}, j, k-\frac{1}{2})$.
+  - `mu_yz(i, j, k)` : moyenne harmonique 4-cellules à $(i, j-\frac{1}{2}, k-\frac{1}{2})$.
+
+### 3.2 Stratégie de Halos MPI : 3-Passes vs 6-Faces
+- **`exchange_halos_scalar_3d`** (3 passes séquentielles `X -> Y -> Z`) : propage exactement les **6 faces, 12 arêtes et 8 coins**. Obligatoire pour tout pochoir $3\times 3\times 3$ (viscosités d'arêtes, VOF PLIC, courbure, gradients croisés).
+- **`exchange_halos_6faces_3d`** (1 seul `MPI_Waitall` pour 12 requêtes non bloquantes max) : propage simultanément les **6 faces cardinales**. Utilisé dans les pochoirs 7-points purs (`module_multigrid_3d`, `rb_gs_7pt_block`, `matvec_poisson`), divisant par ~2× à 2,3× la latence MPI sur 8 rangs.
+- **`accumulate_cell_halo_3d`** (3 passes inverses `Z -> Y -> X`) : prêt pour la projection conservative particule-vers-grille P2G 3D (Semaine 3).
+
+### 3.3 Invariance MPI des Lisseurs Red-Black et du Multigrille 3D
+Le lisseur Red-Black Gauss-Seidel 3D utilise la **parité globale** :
+$$\text{couleur}(i, j, k) = \bigl((i_{\text{start}}-1 + i) + (j_{\text{start}}-1 + j) + (k_{\text{start}}-1 + k)\bigr) \bmod 2$$
+Garantie mathématique : l'ordre de mise à jour rouge/noir est **strictement invariant** au découpage `(px, py, pz)`, d'où une parité numérique à $\le 10^{-8}$ entre `np=1`, `np=4` et `np=8`.
+
+---
+
+## 4. Protocole de Contribution (Workflow Semaine par Semaine)
+
+Lors de l'ajout de chaque nouvelle fonctionnalité (Semaines 2, 3, 4), respecter systématiquement les **5 étapes** :
+
+1. **Implémentation Fortran 2018 pur** : ajouter le module dans `src/` et l'enregistrer dans `covof3d_core` de `CMakeLists.txt`.
+2. **Test unitaire CTest dédié** : ajouter `tests/test_<feature>_3d.f90` couvrant :
+   - convergence d'ordre spatial / propriété analytique exacte,
+   - invariance MPI (`np=1` vs `np=4` ou `np=8`),
+   - compilation Debug stricte (`-std=f2018 -Werror -fcheck=all -ffpe-trap=invalid,zero,overflow`).
+3. **Cas de régression end-to-end JSON** : ajouter une entrée `Rxx` (`week=2`, `3` ou `4`) dans `Guides_Tutos/Regression_Suite/regression_cases.py` + validateur dans `run_regression.py`.
+4. **Mise à jour des guides vivants** :
+   - documenter les nouvelles clés JSON dans `Guides_Tutos/user_guide.md`,
+   - mettre à jour la cartographie dans `Guides_Tutos/dev_guide.md`,
+   - compléter le(s) tutoriel(s) correspondant(s) dans `Guides_Tutos/tutorials_guide.md`.
+5. **Double Porte de Validation avant `git push`** :
+   ```bash
+   ctest --test-dir build --output-on-failure
+   cd Guides_Tutos/Regression_Suite && ./run_regression.sh --build --mode full --update-baseline
+   ```

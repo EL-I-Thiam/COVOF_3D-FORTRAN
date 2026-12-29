@@ -1,0 +1,124 @@
+{
+  "timestamp": "2026-12-29 01:31 UTC",
+  "passed": 6,
+  "total": 6,
+  "results": [
+    {
+      "id": "R01",
+      "week": 1,
+      "group": "G1_NS_MONO",
+      "title": "Poiseuille plan 3D (MONOLITHIC + BiCGSTAB + BT-GMG + GEAR)",
+      "np": 4,
+      "elapsed_s": 0.408,
+      "passed": true,
+      "metrics": {
+        "steps": 30.0,
+        "time": 15.0,
+        "kinetic_energy": 0.13464354913,
+        "max_u": 0.99999997869,
+        "max_div": 1.5864428574e-09,
+        "mean_nusselt": 0.0,
+        "rel_l2_u": 0.005348798692742686
+      },
+      "reasons": []
+    },
+    {
+      "id": "R02",
+      "week": 1,
+      "group": "G1_NS_PROJ",
+      "title": "Poiseuille conduit carre 3D (STD_PROJ + BiCGSTAB2 + GMG + EULER)",
+      "np": 4,
+      "elapsed_s": 0.313,
+      "passed": true,
+      "metrics": {
+        "steps": 27.0,
+        "time": 13.5,
+        "kinetic_energy": 0.043151880655,
+        "max_u": 0.73445765849,
+        "max_div": 1.2550302935e-14,
+        "mean_nusselt": 0.0,
+        "rel_l2_u": 0.008876955315536566
+      },
+      "reasons": []
+    },
+    {
+      "id": "R03",
+      "week": 1,
+      "group": "G1_NS_MPI_PARITY",
+      "title": "Cavite 3D Re=100 (MONOLITHIC + GMRES + BT-GMG) & Parite MPI np=1/4",
+      "np": 4,
+      "elapsed_s": 1.733,
+      "passed": true,
+      "metrics": {
+        "steps": 15.0,
+        "time": 1.5,
+        "kinetic_energy": 0.018405037782,
+        "max_u": 0.79655972676,
+        "max_div": 1.6592778395e-07,
+        "mean_nusselt": 0.0,
+        "u_min_centerline": -0.17514257258816912,
+        "parity_max_diff": 4.945056031324668e-10
+      },
+      "reasons": []
+    },
+    {
+      "id": "R04",
+      "week": 1,
+      "group": "G1_THERMAL",
+      "title": "Cavite thermique 3D Ra=1e4 Pr=0.71 (Boussinesq, Nu ref Tric00=2.054)",
+      "np": 4,
+      "elapsed_s": 1.218,
+      "passed": true,
+      "metrics": {
+        "steps": 30.0,
+        "time": 0.6,
+        "kinetic_energy": 49.718694422,
+        "max_u": 18.212129933,
+        "max_div": 3.8424099236e-08,
+        "mean_nusselt": 2.1321195128,
+        "nu_rel_err": 0.03803286893865643
+      },
+      "reasons": []
+    },
+    {
+      "id": "R05",
+      "week": 1,
+      "group": "G1_BRINKMAN",
+      "title": "Sphere Darcy-Brinkman 3D Re=20 (OBS_SPHERE K=1e-6, MONO+BT-GMG)",
+      "np": 4,
+      "elapsed_s": 1.031,
+      "passed": true,
+      "metrics": {
+        "steps": 15.0,
+        "time": 1.5,
+        "kinetic_energy": 8.2335276667,
+        "max_u": 1.1633285822,
+        "max_div": 8.4485221652e-07,
+        "mean_nusselt": 0.0,
+        "solid_cells": 96.0,
+        "interior_solid_cells": 36.0,
+        "max_u_solid": 0.0001974763036474264
+      },
+      "reasons": []
+    },
+    {
+      "id": "R06",
+      "week": 1,
+      "group": "G1_SOLVERS_ALT",
+      "title": "Couplage Lagrangien Augmente (AL + BiCGSTAB2 + RB_SSOR + CENTERED)",
+      "np": 4,
+      "elapsed_s": 1.255,
+      "passed": true,
+      "metrics": {
+        "steps": 10.0,
+        "time": 0.5,
+        "kinetic_energy": 0.013906432884,
+        "max_u": 0.62848058146,
+        "max_div": 5.5211830018e-06,
+        "mean_nusselt": 0.0,
+        "u_min_centerline": -0.14367658719618645
+      },
+      "reasons": []
+    }
+  ]
+}

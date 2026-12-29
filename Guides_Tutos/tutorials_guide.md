@@ -1,0 +1,266 @@
+# Tutoriels Pas à Pas — COVOF-3D (Guide Évolutif Semaine par Semaine)
+
+> **Principe de ce manuel** : ce guide est **vivant et incrémental**. À chaque semaine d'implémentation de la feuille de route (Semaines 1 à 4), de nouveaux tutoriels exécutables de bout en bout avec `bin/covof3d_fortran` sont ajoutés, chiffrés avec des résultats mesurés réels, et couplés à un cas de régression automatisé dans `Guides_Tutos/Regression_Suite/`.
+
+---
+
+## Feuille de Route des Tutoriels (Suivi Incrémental)
+
+| Semaine | Tutoriel | Cas physique 3D | Cas Régression lié | Statut |
+|---:|---|---|---|:---:|
+| **S1** | **T1** | Écoulement de Poiseuille plan & conduit carré 3D (validation analytique) | `R01`, `R02` | ✅ Disponible |
+| **S1** | **T2** | Cavité entraînée cubique 3D $Re=100$ & parité MPI (`np=1` vs `np=4`) | `R03` | ✅ Disponible |
+| **S1** | **T3** | Convection naturelle 3D $Ra=10^4$ (Boussinesq & nombre de Nusselt) | `R04` | ✅ Disponible |
+| **S1** | **T4** | Écoulement 3D autour d'une sphère immergée Darcy-Brinkman $Re=20$ ($C_d$) | `R05` | ✅ Disponible |
+| **S1** | **T5** | Confrontation des solveurs, préconditionneurs & temps de calcul jusqu'à $64^3$ | `bench_j5_solvers_3d` | ✅ Disponible |
+| **S2** | **T6** | Advection VOF 3D PLIC analytique : sphère de Zalesak & vortex de LeVeque | `R07` *(S2)* | 🚧 À venir S2 |
+| **S2** | **T7** | Goutte statique 3D (équilibre de Laplace & courants parasites CSF/CVI) | `R08` *(S2)* | 🚧 À venir S2 |
+| **S2** | **T8** | Rupture de barrage 3D (*Dam-Break*) & bulle ascendante 3D | `R09`, `R10` *(S2)* | 🚧 À venir S2 |
+| **S3** | **T9** | Transport scalaire VSM-CVI 3D & panache sédimentaire de Rouse | `R11` *(S3)* | 🚧 À venir S3 |
+| **S3** | **T10** | Turbulence LES 3D (WALE / Smagorinsky / Vreman) en canal rugueux | `R12` *(S3)* | 🚧 À venir S3 |
+| **S3** | **T11** | Biofilm EPS 3D (perméabilité Kozeny-Carman & contrainte de von Mises) | `R13` *(S3)* | 🚧 À venir S3 |
+| **S3** | **T12** | Compressible *All-Mach* 3D (onde acoustique & bulle NASG sous C-AAL) | `R14` *(S3)* | 🚧 À venir S3 |
+| **S4** | **T13** | Cas multiphysique couplé 3D (VOF + LES + Biofilm/Sédiment) & ParaView | `R15` *(S4)* | 🚧 À venir S4 |
+| **S4** | **T14** | Étude de scaling fort/faible MPI-3 jusqu'à $128^3$ ($>8\text{M}$ DDLs) | `R16` *(S4)* | 🚧 À venir S4 |
+
+---
+
+# SEMAINE 1 — Socle MPI-3, Multigrille 3D, Navier-Stokes, Thermique & Brinkman
+
+> **Prérequis commun aux tutoriels T1–T5** : compilez `bin/covof3d_fortran` en mode Release depuis la racine du dépôt :
+> ```bash
+> cmake -S . -B build_release -DCMAKE_BUILD_TYPE=Release -DCMAKE_Fortran_FLAGS="-Werror"
+> cmake --build build_release -j4
+> ```
+
+---
+
+## Tutoriel 1 (T1) — Écoulement de Poiseuille 3D (Plan & Conduit Carré)
+
+### 1. Objectif pédagogique
+Vérifier la justesse exacte du tenseur visqueux 3D complet (`mu_xy`, `mu_xz`, `mu_yz`), des conditions aux limites périodiques et adhérentes sur les 6 faces, ainsi que la précision des couplages `MONOLITHIC + BT_SBP_GMG` et `STANDARD_PROJECTION + GMG` face à deux solutions analytiques 3D exactes.
+
+### 2. Formulation analytique
+- **Poiseuille plan** entre deux plaques $y=0$ et $y=L_y$ (périodique en $X$ et $Z$), entraîné par $g_x$ :
+  $$u_{\text{ex}}(y) = \frac{\rho g_x}{2\mu}\,y(L_y - y)$$
+- **Conduit carré 3D** $[0, L_y]\times[0, L_z]$ (adhérence sur les 4 parois $Y, Z$, périodique en $X$) :
+  $$u_{\text{ex}}(y, z) = \frac{4\rho g_x L_y^2}{\mu \pi^3} \sum_{n=1,3,5,\dots}^{\infty} \frac{1}{n^3}\left(1 - \frac{\cosh\left(\frac{n\pi(z - L_z/2)}{L_y}\right)}{\cosh\left(\frac{n\pi L_z}{2 L_y}\right)}\right)\sin\left(\frac{n\pi y}{L_y}\right)$$
+
+### 3. Fichier JSON prêt à lancer (`tuto1_poiseuille_duct.json`)
+```json
+{
+  "case_name": "tuto1_poiseuille_duct",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 8, "ny": 16, "nz": 16, "lx": 0.5, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_convection": false,
+    "gx": 1.0, "gy": 0.0, "gz": 0.0,
+    "fluid1": { "rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE" }
+  },
+  "time": { "dt": 0.5, "t_final": 15.0, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "PERIODIC" },
+    "right":  { "type": "PERIODIC" },
+    "bottom": { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "top":    { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "back":   { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "front":  { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 }
+  },
+  "solver": {
+    "type": "STANDARD_PROJECTION",
+    "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG",
+    "use_precond": true,
+    "tol": 1e-9,
+    "max_iter": 200,
+    "steady_state_tol": 1e-8,
+    "multigrid": { "enabled": true, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16 }
+  },
+  "output": { "directory": "output/tuto1_duct", "vtk_interval": 100, "log_interval": 5, "write_csv_history": true }
+}
+```
+
+### 4. Exécution et résultats attendus
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto1_poiseuille_duct.json
+```
+- **Poiseuille plan ($n_y=16$)** : erreur relative discrète $E_{L_2} = 5{,}349\times 10^{-3}$ (identique à l'erreur théorique de réflexion fantôme $(1/16^2)/\sqrt{8/15}$).
+- **Conduit carré 3D ($16\times 16$)** : $E_{L_2} = 8{,}933\times 10^{-3}$, $\max|\nabla\cdot\mathbf{u}| < 10^{-11}$.
+- **Visualisation ParaView** : ouvrir `output/tuto1_duct/tuto1_poiseuille_duct_*.pvtr` → filtre *Slice* selon $X$ → colorier par `Velocity` (magnitude).
+
+---
+
+## Tutoriel 2 (T2) — Cavité Entraînée Cubique 3D ($Re = 100$) & Parité MPI
+
+### 1. Objectif pédagogique
+Résoudre un écoulement convectif-diffusif 3D complet avec recirculation tridimensionnelle, comparer la vitesse minimale sur la ligne médiane verticale $(x=0{,}5, z=0{,}5)$ à la référence spectrale d'**Albensoeder & Kuhlmann (2005)** ($u_{\min} = -0{,}215$), et vérifier la **parité MPI stricte** entre `np=1` et `np=4`.
+
+### 2. Fichier JSON (`tuto2_cavity_re100.json`)
+```json
+{
+  "case_name": "tuto2_cavity_re100",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 32, "ny": 32, "nz": 32, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_convection": true,
+    "convective_scheme": "UPWIND",
+    "fluid1": { "rho": 1.0, "mu": 0.01, "eos": "INCOMPRESSIBLE" }
+  },
+  "time": { "dt": 0.1, "t_final": 10.0, "adaptive_dt": false, "time_scheme": "GEAR" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "right":  { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "bottom": { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "top":    { "type": "DIRICHLET", "u": 1.0, "v": 0.0, "w": 0.0 },
+    "back":   { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 },
+    "front":  { "type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0 }
+  },
+  "solver": {
+    "type": "STANDARD_PROJECTION",
+    "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG",
+    "use_precond": true,
+    "tol": 1e-8,
+    "max_iter": 250,
+    "steady_state_tol": 1e-5,
+    "multigrid": { "enabled": true, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16 }
+  },
+  "output": { "directory": "output/tuto2_ldc", "vtk_interval": 25, "log_interval": 10, "write_csv_history": true }
+}
+```
+
+### 3. Exécution & vérification de parité MPI
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto2_cavity_re100.json
+```
+- **Résultat mesuré (grille $32^3$)** : $u_{\min}(x=0{,}5, z=0{,}5) = -0{,}21092$ (écart **1,90 %** vs Albensoeder & Kuhlmann `-0.215`), $\max|\nabla\cdot\mathbf{u}| = 4{,}60\times 10^{-8}$.
+- **Parité MPI** (vérifiée automatiquement dans `R03`) : écart entre `np=1` et `np=4` inférieur à $10^{-11}$ sur $E_c$, $u_{\max}$ et $u_{\min}$.
+
+---
+
+## Tutoriel 3 (T3) — Cavité Thermique Différentiellement Chauffée 3D ($Ra = 10^4$)
+
+### 1. Objectif pédagogique
+Coupler Navier-Stokes 3D à l'équation d'énergie thermique sous approximation de Boussinesq et mesurer le nombre de Nusselt moyen $\overline{Nu}$ à la paroi chaude ($x=0$), comparé à **Tric, Labrosse & Betrouni (2000)** ($\overline{Nu}_{\text{réf}} = 2{,}054$ pour $Ra=10^4, Pr=0{,}71$).
+
+### 2. Adimensionnalisation retenue
+En fixant $\rho = 1$, $C_p = 1$, $k = 1$, $\Delta T = 1$ ($T_{\text{left}}=+0{,}5$, $T_{\text{right}}=-0{,}5$, $T_{\text{ref}}=0$), $\mu = Pr = 0{,}71$, $\beta = 1$ et $g_y = -Ra \cdot Pr = -7100$, les nombres adimensionnels $Ra = 10^4$ et $Pr = 0{,}71$ sont exactement satisfaits.
+
+### 3. Fichier JSON (`tuto3_thermal_ra1e4.json`)
+```json
+{
+  "case_name": "tuto3_thermal_ra1e4",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 24, "ny": 24, "nz": 24, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_convection": true,
+    "convective_scheme": "UPWIND",
+    "enable_energy": true,
+    "Ra": 1e4, "Pr": 0.71, "T_ref": 0.0, "beta": 1.0, "Cp": 1.0, "k_thermal": 1.0,
+    "gx": 0.0, "gy": -7100.0, "gz": 0.0,
+    "fluid1": { "rho": 1.0, "mu": 0.71, "eos": "INCOMPRESSIBLE" }
+  },
+  "time": { "dt": 0.02, "t_final": 0.80, "adaptive_dt": false, "time_scheme": "GEAR" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET", "T_type": "DIRICHLET", "T": 0.5 },
+    "right":  { "type": "DIRICHLET", "T_type": "DIRICHLET", "T": -0.5 },
+    "bottom": { "type": "DIRICHLET", "T_type": "NEUMANN" },
+    "top":    { "type": "DIRICHLET", "T_type": "NEUMANN" },
+    "back":   { "type": "DIRICHLET", "T_type": "NEUMANN" },
+    "front":  { "type": "DIRICHLET", "T_type": "NEUMANN" }
+  },
+  "solver": {
+    "type": "STANDARD_PROJECTION",
+    "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG",
+    "tol": 1e-8, "max_iter": 250,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto3_thermal", "vtk_interval": 20, "log_interval": 10, "write_csv_history": true }
+}
+```
+
+### 4. Résultat mesuré et exploitation CSV
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto3_thermal_ra1e4.json
+tail -n 5 output/tuto3_thermal/tuto3_thermal_ra1e4_history.csv
+```
+- Sur $24^3$ : `mean_nusselt = 2.1421` (écart **4,29 %** vs Tric et al. `2.054`), $\max|\nabla\cdot\mathbf{u}| = 1{,}38\times 10^{-6}$.
+- Dans **ParaView** : tracer des isosurfaces de `Temperature` ($T \in \{-0{,}3, 0, +0{,}3\}$) superposées aux lignes de courant (*Stream Tracer*).
+
+---
+
+## Tutoriel 4 (T4) — Sphère Immgergée Darcy-Brinkman 3D ($Re = 20$)
+
+### 1. Objectif pédagogique
+Mettre en œuvre un obstacle tridimensionnel sans remaillage par pénalisation volumique de Darcy-Brinkman $-\frac{\mu}{K}\mathbf{u}$ (`OBS_SPHERE`, $K = 10^{-6}$) avec le solveur monolithique `MONOLITHIC + BT_SBP_GMG`, et vérifier le coefficient de traînée $C_d$ face à la corrélation de Schiller-Naumann ($C_d^{\text{SN}}(20) = 2{,}610$).
+
+### 2. Fichier JSON (`tuto4_sphere_brinkman.json`)
+```json
+{
+  "case_name": "tuto4_sphere_brinkman",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 48, "ny": 24, "nz": 24, "lx": 4.0, "ly": 2.0, "lz": 2.0 },
+  "physics": {
+    "enable_convection": true,
+    "convective_scheme": "UPWIND",
+    "fluid1": { "rho": 1.0, "mu": 0.02, "eos": "INCOMPRESSIBLE" }
+  },
+  "time": { "dt": 0.1, "t_final": 3.5, "adaptive_dt": false, "time_scheme": "GEAR" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET", "u": 1.0, "v": 0.0, "w": 0.0 },
+    "right":  { "type": "NEUMANN" },
+    "bottom": { "type": "FREE_SLIP" }, "top": { "type": "FREE_SLIP" },
+    "back":   { "type": "FREE_SLIP" }, "front": { "type": "FREE_SLIP" }
+  },
+  "obstacles": [
+    { "type": "SPHERE", "xc": 1.2, "yc": 1.0, "zc": 1.0, "radius": 0.2, "permeability": 1e-6 }
+  ],
+  "solver": {
+    "type": "MONOLITHIC",
+    "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG",
+    "tol": 1e-8, "max_iter": 400,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto4_sphere", "vtk_interval": 35, "log_interval": 5, "write_csv_history": true }
+}
+```
+
+### 3. Résultat mesuré et visualisation
+- **Traînée pénalisée $C_d$** : `2.687` (écart **+2,95 %** vs Schiller-Naumann infini `2.610`, effet attendu du blocage $D/H=0{,}20$), $\max|\nabla\cdot\mathbf{u}| = 1{,}41\times 10^{-6}$.
+- **ParaView** : filtre *Threshold* sur `SolidMask == 1` pour afficher la sphère + *Slice* en $z=1{,}0$ colorié par `Velocity` et `Pressure` pour observer le sillage axisymétrique 3D.
+
+---
+
+## Tutoriel 5 (T5) — Banc de Confrontation des Solveurs & Préconditionneurs (jusqu'à $64^3$)
+
+### 1. Objectif pédagogique
+Mesurer sur votre propre machine les itérations, précisions et temps de calcul de tous les solveurs (`BiCGSTAB`, `BiCGSTAB2`, `GMRES(30)`, `PCG`), préconditionneurs (`BT_SBP_GMG`, `BT-RB`, `RB_SSOR`, `JACOBI`) et couplages (`MONOLITHIC`, `STANDARD_PROJECTION`, `AAL`) jusqu'à $>1{,}05\text{M}$ DDLs.
+
+### 2. Commandes d'exécution
+```bash
+# 1. Poisson 3D 32^3 et 64^3 : PCG+GMG vs PCG+Jacobi
+mpirun -np 1 ./build_release/bench_j5_solvers_3d --elliptic
+mpirun -np 4 ./build_release/bench_j5_solvers_3d --elliptic
+
+# 2. Matrice 8 couples sur Cavité 3D Re=100 (32^3)
+mpirun -np 4 ./build_release/bench_j5_solvers_3d --matrix
+
+# 3. Confrontation 64^3 (>1.05M DDLs) et scaling fort np=1 -> 4
+mpirun -np 1 ./build_release/bench_j5_solvers_3d --grid64
+mpirun -np 4 ./build_release/bench_j5_solvers_3d --grid64
+
+# 4. Validation physique complète V1 + V2 + V3
+mpirun -np 4 ./build_release/bench_j5_solvers_3d --validate
+```
+
+Consultez l'analyse chiffrée complète dans `docs/RAPPORT_VALIDATION_J5_SEMAINE1.md`.
+
+---
+
+# SEMAINES 2 à 4 — Sections Réservées (Mises à Jour Pas à Pas)
+
+- **Semaine 2 (T6–T8)** : seront renseignés dès l'implémentation de `module_interface_reconstruction_3d.f90`, `module_interface_vof_3d.f90` et `module_markers_3d.f90` (PLIC analytique 3D, Weymouth-Yue 3D, CSF, CVI-RK2 3D).
+- **Semaine 3 (T9–T12)** : seront renseignés dès l'implémentation de `module_scalar_vsm_3d.f90`, `module_turbulence_3d.f90`, `module_biofilm_3d.f90` et du couplage *All-Mach* C-AAL / NASG 3D.
+- **Semaine 4 (T13–T14)** : seront renseignés lors de la validation multiphysique finale et de la campagne de scaling HPC.

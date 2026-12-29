@@ -516,7 +516,8 @@ contains
 
     character(len=:), allocatable :: buf, arr_str
     character(len=:), allocatable :: objs(:)
-    character(len=64) :: tmp_str, eos1_str, eos2_str
+    character(len=64)  :: tmp_str, eos1_str, eos2_str
+    character(len=512) :: def_str
     integer(ip) :: io_err, n_objs, k, n_vals
     real(dp)    :: def_r
     logical     :: found
@@ -853,8 +854,12 @@ contains
     call json_get_int(buf,  "solver.multigrid.coarse_sweeps", cfg%multigrid%coarse_sweeps, 16_ip)
     call json_get_real(buf, "solver.multigrid.omega_smooth",  cfg%multigrid%omega_smooth,  1.0_dp)
 
-    ! Sorties
+    ! Sorties (compatibilité COVOF-2D : output.directory ou output.output_dir)
     call json_get_string(buf, "output.directory",         cfg%output_dir,   "output")
+    def_str = trim(cfg%output_dir)
+    call json_get_string(buf, "output.output_dir",        cfg%output_dir,   trim(def_str))
+    def_str = trim(cfg%case_name)
+    call json_get_string(buf, "output.case_name",         cfg%case_name,    trim(def_str))
     call json_get_int(buf,    "output.vtk_interval",      cfg%vtk_interval, 50_ip)
     call json_get_int(buf,    "output.log_interval",      cfg%log_interval, 10_ip)
     call json_get_bool(buf,   "output.write_csv_history", cfg%write_csv,    .true.)

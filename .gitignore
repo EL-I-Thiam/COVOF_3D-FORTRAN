@@ -24,6 +24,8 @@ Makefile
 
 # Simulation output directories (VTK and CSV runs)
 output*/
+Guides_Tutos/Regression_Suite/cases/
+Guides_Tutos/Regression_Suite/output/
 *.vtr
 *.pvtr
 *.vtk
