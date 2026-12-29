@@ -802,6 +802,8 @@ contains
        cfg%ic_type = IC_SOD_SHOCK
     case ("CAVITY_COMPRESSION", "CAVITY_COMP")
        cfg%ic_type = IC_CAVITY_COMP
+    case ("ACOUSTIC_PULSE", "ACOUSTIC")
+       cfg%ic_type = IC_ACOUSTIC_PULSE
     case default
        cfg%ic_type = IC_UNIFORM
     end select

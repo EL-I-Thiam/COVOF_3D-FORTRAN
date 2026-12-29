@@ -1038,4 +1038,157 @@ def build_regression_cases() -> List[Dict[str, Any]]:
         },
     })
 
+    # -------------------------------------------------------------------------
+    # SEMAINE 4 — R19 : Onde acoustique sphérique 3D (Compressible All-Mach)
+    # -------------------------------------------------------------------------
+    bc_ac = {
+        "left":   {"type": "FREE_SLIP"}, "right": {"type": "FREE_SLIP"},
+        "bottom": {"type": "FREE_SLIP"}, "top":   {"type": "FREE_SLIP"},
+        "back":   {"type": "FREE_SLIP"}, "front": {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R19",
+        "week": 4,
+        "group": "G4_COMP_ACOUSTIC_3D",
+        "quick": True,
+        "title": "Onde acoustique spherique 3D (All-Mach SSP-RK3 + Energie) & Parite MPI",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "acoustic_pulse_3d",
+        "params": {
+            "p0": 1.0e5,
+            "dp0": 200.0,
+            "max_rel_dm": 1.0e-9,
+            "max_asym": 1.0e-5,
+            "parity_tol": 1.0e-6,
+        },
+        "config": {
+            "case_name": "R19_acoustic_pulse_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "compressible": True,
+                "enable_ssp_rk3_momentum": True,
+                "enable_energy": True,
+                "enable_convection": True,
+                "T_ref": 300.0,
+                "Cp": 1004.675,
+                "k_thermal": 0.026,
+                "fluid1": {
+                    "rho": 1.16, "mu": 1.8e-5, "eos": "IDEAL_GAS",
+                    "gamma": 1.4, "r_gas": 287.05, "cv": 717.625,
+                },
+            },
+            "initial_condition": {
+                "type": "ACOUSTIC_PULSE",
+                "p_init": 1.0e5, "pert_amp": 200.0,
+                "xc": 0.5, "yc": 0.5, "zc": 0.5, "r0": 0.10,
+            },
+            "time": {"dt": 5.0e-5, "t_final": 5.0e-4, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_ac,
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-10,
+                "max_iter": 200,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 10, "log_interval": 5, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # SEMAINE 4 — R20 : Cas industriel multiphysique complet 3D (VOF PLIC/WY +
+    #                   Brinkman SINUS_3D + LES WALE + Biofilm + VSM + Sediments)
+    # -------------------------------------------------------------------------
+    bc_multi = {
+        "left":   {"type": "PERIODIC"},
+        "right":  {"type": "PERIODIC"},
+        "bottom": {"type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0},
+        "top":    {"type": "DIRICHLET", "u": 0.5, "v": 0.0, "w": 0.0, "phi_type": "DIRICHLET", "phi": 1.0},
+        "back":   {"type": "FREE_SLIP"},
+        "front":  {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R20",
+        "week": 4,
+        "group": "G4_MULTIPHYSICS_COUPLED_3D",
+        "quick": False,
+        "title": "Multiphysique 3D complete (VOF+Brinkman+LES WALE+Biofilm+VSM+Sediments)",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "multiphysics_3d",
+        "params": {
+            "max_div": 5.0e-6,
+            "parity_tol": 5.0e-3,
+        },
+        "config": {
+            "case_name": "R20_multiphysics_coupled_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 12, "ny": 16, "nz": 8, "lx": 1.0, "ly": 1.0, "lz": 0.5},
+            "physics": {
+                "enable_two_phase": True,
+                "enable_convection": True,
+                "convective_scheme": "UPWIND",
+                "gx": 4.0, "gy": -0.5, "gz": 0.0,
+                "fluid1": {"rho": 1000.0, "mu": 1.0e-2, "eos": "INCOMPRESSIBLE"},
+                "fluid2": {"rho": 1.2,    "mu": 1.8e-4, "eos": "INCOMPRESSIBLE"},
+            },
+            "vof": {"reconstruction_method": "PLIC", "advection_method": "WEYMOUTH_YUE"},
+            "initial_condition": {
+                "type": "DAM_BREAK",
+                "box_x0": 0.0, "box_x1": 1.0,
+                "box_y0": 0.0, "box_y1": 0.75,
+                "box_z0": 0.0, "box_z1": 0.5,
+            },
+            "obstacles": [
+                {"type": "SINUS_3D", "y0": 0.08, "amplitude": 0.03,
+                 "wavelength_x": 0.5, "wavelength_z": 0.5, "permeability": 1.0e-6},
+                {"type": "SPHERE", "xc": 0.5, "yc": 0.45, "zc": 0.25,
+                 "radius": 0.12, "permeability": 1.0e-6},
+            ],
+            "turbulence": {
+                "enabled": True, "model": "WALE", "C_w": 0.325,
+                "two_phase_water_only": True,
+            },
+            "biofilm": {
+                "enabled": True, "perm_model": "KOZENY_CARMAN",
+                "K0_bio": 1.0e-5, "rho_bio": 1040.0, "eps_min": 0.15,
+                "ic_type": "LAYER", "ic_layer_thickness": 0.22, "ic_eps0": 0.55,
+                "diffusivity_model": "MILLINGTON_QUIRK",
+                "reaction_enabled": True, "growth_enabled": True,
+                "kinetics_model": "MONOD", "mu_max": 0.20, "yield_Y": 0.5, "Ks": 0.1, "kd": 0.01,
+                "rheology_model": "HERSCHEL_BULKLEY",
+                "eps_hb_K": 0.05, "eps_hb_n": 0.8, "eps_hb_tau_y": 0.02,
+            },
+            "scalar_transport": {
+                "enabled": True, "scheme": "VSM_CVI", "diffusivity": 0.02,
+                "phase_confined": True, "water_threshold": 0.5, "mask_obstacles": True,
+                "ic_type": "UNIFORM", "ic_value": 1.0,
+            },
+            "sediment": {
+                "enabled": True, "scheme": "EULERIAN_UPWIND",
+                "buoyancy_mode": "BOUSSINESQ", "settling_model": "RICHARDSON_ZAKI",
+                "rho_s": 2650.0, "S_max": 0.65, "w_s0": 0.05, "diffusivity": 0.02,
+                "ic_value": 0.05, "bed_flux_enabled": True, "tau_cd": -1.0,
+            },
+            "time": {"dt": 0.02, "t_final": 0.12, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_multi,
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-10,
+                "max_iter": 250,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 6, "log_interval": 3, "write_csv_history": True},
+        },
+    })
+
     return cases

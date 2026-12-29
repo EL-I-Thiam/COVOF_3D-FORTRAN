@@ -117,7 +117,7 @@ contains
        else
           r_eff = (gam - 1.0_dp) * 717.5_dp
        end if
-       T_pos = max(1.0_dp, T)
+       T_pos = max(1.0e-12_dp, T)
        p_num = p + pinf
        denom = r_eff * T_pos + bval * p_num
        if (denom > 1.0e-30_dp .and. p_num > 0.0_dp) then
@@ -161,8 +161,8 @@ contains
        end if
        pinf = 0.0_dp
        if (present(p_inf)) pinf = p_inf
-       p_tot   = max(1.0_dp, p + pinf)
-       rho_pos = max(1.0e-3_dp, rho)
+       p_tot   = max(1.0e-12_dp, p + pinf)
+       rho_pos = max(1.0e-6_dp, rho)
        beta_th = -rho_pos * (gam - 1.0_dp) * cv_val / p_tot
     case default
        beta_th = 0.0_dp
@@ -197,11 +197,11 @@ contains
        if (present(rho)) then
           if (rho > 1.0e-6_dp) covol = max(0.0_dp, 1.0_dp / rho - bval)
        end if
-       e_int = cv_val * max(1.0_dp, T) + pinf * covol + qval
+       e_int = cv_val * max(1.0e-12_dp, T) + pinf * covol + qval
     case (EOS_IDEAL_GAS)
-       e_int = cv_val * max(1.0_dp, T)
+       e_int = cv_val * max(1.0e-12_dp, T)
     case default
-       e_int = cv_val * max(1.0_dp, T)
+       e_int = cv_val * max(1.0e-12_dp, T)
     end select
   end function eos_compute_internal_energy
 
@@ -272,14 +272,14 @@ contains
        if (gamma > 1.0_dp) gam = gamma
        rgas = 287.05_dp
        if (r_gas > 0.0_dp) rgas = r_gas
-       cs = sqrt(gam * rgas * max(1.0_dp, T))
+       cs = sqrt(gam * rgas * max(1.0e-12_dp, T))
     case (EOS_NASG)
        gam = 1.4_dp
        if (gamma > 1.0_dp) gam = gamma
        pinf = 0.0_dp; if (present(p_inf))  pinf = p_inf
        bval = 0.0_dp; if (present(b_nasg)) bval = b_nasg
-       rho_pos = max(1.0e-3_dp, rho)
-       p_tot   = max(1.0_dp, p + pinf)
+       rho_pos = max(1.0e-6_dp, rho)
+       p_tot   = max(1.0e-12_dp, p + pinf)
        denom   = max(1.0e-12_dp, rho_pos * max(1.0e-6_dp, 1.0_dp - bval * rho_pos))
        cs      = sqrt(gam * p_tot / denom)
     case default

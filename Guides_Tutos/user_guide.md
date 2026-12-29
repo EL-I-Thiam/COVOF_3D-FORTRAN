@@ -1,6 +1,6 @@
 # Guide d'Utilisation — COVOF-3D (Fortran 2018 / MPI-3)
 
-> **Version documentaire** : État **Fin de Semaine 3 + Conformité El Ouafa FC/BT (Incompressible & Compressible *All-Mach*)** — mis à jour incrémentalement au fil de l'avancement du codage (Semaines 1 → 4).  
+> **Version documentaire** : **`v1.0.0-alpha` — Feuille de route 4 semaines complète (Semaines 1 à 4 validées : `31/31` CTest & `20/20` Régression)**  
 > **Standard** : ISO Fortran 2018 pur (`-std=f2018 -Werror`), parallélisme distribué MPI-3 (`use mpi_f08`), zéro dépendance externe.
 
 ---
@@ -16,7 +16,7 @@
 | **Semaine 1** | Socle MPI 3D, EOS, JSON, Halos 3-passes & 6-faces, VTK binaire `.pvtr`/`.vtr`, Multigrille Géométrique 3D (GMG), Navier-Stokes 3D (`MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`), Boussinesq thermique, Darcy-Brinkman 3D (`BOX`, `SPHERE`, `CYLINDER_X/Y/Z`, `SINUS_3D`, `ELLIPSOID`) | ✅ **Opérationnel & validé** | `bin/covof3d_fortran` (`17/17` CTest S1 + `R01..R06`) |
 | **Semaine 2** | Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), `SLIC`/`PLIC`/`ELVIRA-3D`/`LVIRA-3D`, advection `WEYMOUTH_YUE` / `CIAM` / `VOF_TVD` 3D, `sVOF` Helmholtz, tension superficielle CSF équilibrée + Height-Function 3D, **Marqueurs CVI 3D $H(\mathrm{div})$-conformes + RK2-Heun + courbure parabolique $6\times 6$ + VTK PolyData** | ✅ **Opérationnel & validé** | `module_interface_reconstruction_3d`, `module_markers_3d`, `module_interface_vof_3d` (`21/21` CTest + `R07..R10`) |
 | **Semaine 3** | Transport scalaire hybride **VSM-CVI 3D**, sédiments 3D, **LES 3D**, **Biofilm poreux actif 3D** B0–B4, **Conformité El Ouafa FC/BT** (`BT_PCD_GMG`, `AB2`/`NEWTON`, **Compressible *All-Mach* 3D** SSP-RK3), **Décomposition tensorielle 4-viscosités SVP** (`NVL1`–`NVL4`, *Vincent JCP 2014*) & **AAL/3AL** (*Vincent C&F 2004*) | ✅ **Opérationnel & validé** | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d`, `module_compressible_3d` (`29/29` CTest + `R11..R18`) |
-| **Semaine 4** | Validation industrielle multiphysique complète (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM), profilage HPC, scaling fort/faible multi-nœuds, release `v1.0.0-alpha` | 🚧 *Prévu S4* | Campagne V&V finale |
+| **Semaine 4** | **Compressible *All-Mach* 3D complet** (NASG diphasique eau/air, onde acoustique sphérique `ACOUSTIC_PULSE`, travail visqueux & conduction Fourier énergie totale, `C-AAL`), **Zero-Allocation boucle temporelle**, **Multiphysique industrielle 3D complète (`R20`)**, **Campagne de scaling HPC**, **CI GitHub Actions** & **Release `v1.0.0-alpha`** | ✅ **Opérationnel & validé** | `module_compressible_3d`, `bench_s4_hpc_scaling_3d`, `.github/workflows/ci_f2018.yml` (`31/31` CTest + `R19..R20`) |
 
 ---
 
@@ -330,7 +330,7 @@ Pour activer la formulation compressible tous nombres de Mach (*One-Fluid* + SSP
 |---|---|---|
 | `physics.compressible` | `true` / `false` (`false`) | Active les termes compressibles : $-\frac{2}{3}\mu(\nabla\cdot\mathbf{v})\mathbf{I}$, continuité Éq. 12a ($\chi_T/\Delta t$, $\chi_T\mathbf{v}\cdot\nabla p^n$, $\beta_{\text{EOS}}$) et Schur compressible $\frac{\chi_T}{\Delta t}\Delta V I + B_u\mathrm{diag}(F_u)^{-1}B_p^T$ |
 | `physics.enable_ssp_rk3_momentum` | `true` / `false` (`false`) | `true` : schéma *All-Mach* complet d'El Ouafa (*Fluids* 2024 : SSP-RK3 TVD sur $\rho, \rho\mathbf{v}, \rho e$ + énergie totale Éq. 13). `false` : régime bas-Mach implicite avec mise à jour $\rho_{\text{EOS}}(p, T)$ |
-| `initial_condition.type` | `"SOD_SHOCK"`, `"CAVITY_COMPRESSION"` | Cas canoniques compressibles 3D (tube de Sod $p_L=1, \rho_L=1 \mid p_R=0{,}1, \rho_R=0{,}125$ ; cavité en compression isotherme) |
+| `initial_condition.type` | `"SOD_SHOCK"`, `"CAVITY_COMPRESSION"`, `"ACOUSTIC_PULSE"` | Cas canoniques compressibles 3D (tube de Sod, compression isotherme, impulsion acoustique sphérique 3D) |
 | `solver.precond_type` | `"BT_PCD_GMG"` (incomp.) / `"BT_SBP_GMG"` (comp. & Brinkman) | Préconditionneurs bloc-triangulaires supérieurs 4-GMG avec remontée Block Gauss-Seidel (`BGS`) |
 
 *(Voir l'analyse complète Incompressible vs Compressible dans `docs/CONFORMITE_EL_OUAFA_FC_BT.md`.)*
@@ -369,6 +369,6 @@ Avant toute campagne de calcul, vérifiez votre installation avec la suite de r�
 
 ```bash
 cd Guides_Tutos/Regression_Suite
-./run_regression.sh --quick       # Contrôle rapide (< 15 s : R01..R03, R07, R09, R11, R13, R15..R18)
-./run_regression.sh --mode full   # Suite complète S1+S2+S3+ElOuafa+Vincent (18 cas end-to-end + parités MPI)
+./run_regression.sh --quick       # Contrôle rapide (< 15 s : R01..R03, R07, R09, R11, R13, R15..R19)
+./run_regression.sh --mode full   # Suite complète S1..S4 (20 cas end-to-end + parités MPI)
 ```

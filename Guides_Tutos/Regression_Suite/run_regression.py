@@ -694,6 +694,67 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
         if not (om_lo <= om_mean <= om_hi):
             reasons.append(f"svp_omega_z={om_mean:.4f} hors [{om_lo}, {om_hi}]")
 
+    elif check == "acoustic_pulse_3d":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        dx, dy, dz = field_data["dx"], field_data["dy"], field_data["dz"]
+        p_arr = field_data["p"]
+        rho_arr = field_data["Density"]
+        p0 = params["p0"]
+        dp_c = dp_ring = dp_x = dp_y = dp_z = 0.0
+        for k in range(nz):
+            z = (k + 0.5) * dz
+            for j in range(ny):
+                y = (j + 0.5) * dy
+                for i in range(nx):
+                    x = (i + 0.5) * dx
+                    r_d = math.sqrt((x - 0.5) ** 2 + (y - 0.5) ** 2 + (z - 0.5) ** 2)
+                    dpv = p_arr[_idx(i, j, k, nx, ny)] - p0
+                    if r_d < 0.09:
+                        dp_c = max(dp_c, abs(dpv))
+                    if 0.14 < r_d < 0.28:
+                        dp_ring = max(dp_ring, dpv)
+                    if abs(y - 0.5) < 0.05 and abs(z - 0.5) < 0.05 and abs(x - 0.68) < 0.05:
+                        dp_x = max(dp_x, dpv)
+                    if abs(x - 0.5) < 0.05 and abs(z - 0.5) < 0.05 and abs(y - 0.68) < 0.05:
+                        dp_y = max(dp_y, dpv)
+                    if abs(x - 0.5) < 0.05 and abs(y - 0.5) < 0.05 and abs(z - 0.68) < 0.05:
+                        dp_z = max(dp_z, dpv)
+        asym = max(abs(dp_x - dp_y), abs(dp_x - dp_z)) / max(1.0, abs(dp_x))
+        metrics["ac_dp_ring"] = dp_ring
+        metrics["ac_asym"] = asym
+        metrics["ac_rho_min"] = min(rho_arr)
+        if dp_c >= 0.7 * params["dp0"] or dp_ring < 5.0:
+            reasons.append(f"Propagation acoustique invalide: dp_c={dp_c:.1f}, dp_ring={dp_ring:.1f}")
+        if asym > params["max_asym"]:
+            reasons.append(f"ac_asym={asym:.2e} > {params['max_asym']:.2e}")
+        if min(rho_arr) <= 0.0:
+            reasons.append("Densite non positive dans acoustic_pulse_3d")
+
+    elif check == "multiphysics_3d":
+        assert dims is not None and field_data is not None
+        for req in ("C", "TurbulentViscosity", "Biofilm_B", "Scalar_Phi", "Scalar_S"):
+            if req not in field_data:
+                reasons.append(f"Champ {req} absent du VTK multiphysique")
+        if not reasons:
+            c_arr = field_data["C"]
+            b_arr = field_data["Biofilm_B"]
+            phi_arr = field_data["Scalar_Phi"]
+            s_arr = field_data["Scalar_S"]
+            mut_arr = field_data["TurbulentViscosity"]
+            metrics["mp_max_mut"] = max(mut_arr)
+            metrics["mp_max_B"] = max(b_arr)
+            metrics["mp_mean_phi"] = sum(phi_arr) / len(phi_arr)
+            metrics["mp_mean_S"] = sum(s_arr) / len(s_arr)
+            if min(c_arr) < -1.0e-6 or max(c_arr) > 1.0 + 1.0e-6:
+                reasons.append("VOF C hors [0, 1]")
+            if max(b_arr) <= 0.1 or max(b_arr) > 0.90:
+                reasons.append(f"Biofilm_B hors plage attendue: max={max(b_arr):.3f}")
+            if max(mut_arr) <= 0.0 or min(mut_arr) < -1.0e-15:
+                reasons.append(f"TurbulentViscosity invalide: [{min(mut_arr):.2e}, {max(mut_arr):.2e}]")
+            if min(s_arr) < -1.0e-9 or max(s_arr) > 0.65:
+                reasons.append(f"Scalar_S hors plage: [{min(s_arr):.2e}, {max(s_arr):.2e}]")
+
     return len(reasons) == 0, metrics, reasons
 
 
@@ -708,7 +769,7 @@ def check_baseline_drift(
     ref = baseline[case_id]
     for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt",
                 "rel_l1_vof", "laplace_dp", "rel_l2_phi", "s_strat_ratio", "max_mu_t", "bio_phi_ratio",
-                "sod_p_star", "sod_u_star", "svp_d_ratio", "svp_omega_z"):
+                "sod_p_star", "sod_u_star", "svp_d_ratio", "svp_omega_z", "ac_dp_ring", "mp_max_B"):
         if key in metrics and key in ref:
             v_cur = metrics[key]
             v_ref = ref[key]
@@ -777,6 +838,10 @@ def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool,
             parts.append(f"p*={m['sod_p_star']:.4f}, u*={m['sod_u_star']:.4f}, |dM|/M0={m['sod_rel_dm']:.2e}")
         if "svp_omega_z" in m:
             parts.append(f"D_s/f={m['svp_d_ratio']:.4f}, om_z={m['svp_omega_z']:.3f}")
+        if "ac_dp_ring" in m:
+            parts.append(f"dp_ring={m['ac_dp_ring']:.1f}Pa, asym={m['ac_asym']:.1e}")
+        if "mp_max_B" in m:
+            parts.append(f"maxB={m['mp_max_B']:.3f}, mut={m['mp_max_mut']:.1e}, <S>={m['mp_mean_S']:.3f}")
         if "parity_max_diff" in m:
             parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
         parts.append(f"div={m.get('max_div', 0.0):.2e}")

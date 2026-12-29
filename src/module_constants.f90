@@ -94,6 +94,7 @@ module module_constants
   integer(ip), parameter, public :: IC_LEVEQUE_VORTEX  = 13_ip
   integer(ip), parameter, public :: IC_SOD_SHOCK       = 14_ip
   integer(ip), parameter, public :: IC_CAVITY_COMP     = 15_ip
+  integer(ip), parameter, public :: IC_ACOUSTIC_PULSE  = 16_ip
 
   ! --- 10. Formes Géométriques d'Obstacles Immergés 3D (Brinkman) ---
   integer(ip), parameter, public :: OBS_NONE       = 0_ip

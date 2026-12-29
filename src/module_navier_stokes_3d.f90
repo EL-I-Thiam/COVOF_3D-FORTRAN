@@ -67,8 +67,10 @@ module module_navier_stokes_3d
      real(dp), allocatable :: w_aW(:, :, :), w_aE(:, :, :), w_aS(:, :, :), w_aN(:, :, :)
      real(dp), allocatable :: w_aB(:, :, :), w_aF(:, :, :), w_aP(:, :, :)
 
-     ! Tableaux temporaires pré-alloués pour apply_system_matrix (Zero-Allocation)
+     ! Tableaux temporaires pré-alloués pour apply_system_matrix et MG (Zero-Allocation)
      real(dp), allocatable   :: u_tmp(:, :, :), v_tmp(:, :, :), w_tmp(:, :, :), p_tmp(:, :, :)
+     real(dp), allocatable   :: mg_aW(:, :, :), mg_aE(:, :, :), mg_aS(:, :, :), mg_aN(:, :, :)
+     real(dp), allocatable   :: mg_aB(:, :, :), mg_aF(:, :, :), mg_aP(:, :, :)
      type(halo_buffers_3d_t) :: halos
 
      ! 4 Hiérarchies Multigrille GMG 3D (El Ouafa et al. 2023 : Schur/PCD + Fu + Fv + Fw)
@@ -619,6 +621,13 @@ contains
     allocate(this%v_tmp(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
     allocate(this%w_tmp(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
     allocate(this%p_tmp(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(this%mg_aW(nx, ny, nz), source=0.0_dp)
+    allocate(this%mg_aE(nx, ny, nz), source=0.0_dp)
+    allocate(this%mg_aS(nx, ny, nz), source=0.0_dp)
+    allocate(this%mg_aN(nx, ny, nz), source=0.0_dp)
+    allocate(this%mg_aB(nx, ny, nz), source=0.0_dp)
+    allocate(this%mg_aF(nx, ny, nz), source=0.0_dp)
+    allocate(this%mg_aP(nx, ny, nz), source=1.0_dp)
 
     allocate(this%halos%send_w(0:ny+1, 0:nz+1), this%halos%recv_w(0:ny+1, 0:nz+1))
     allocate(this%halos%send_e(0:ny+1, 0:nz+1), this%halos%recv_e(0:ny+1, 0:nz+1))
@@ -673,6 +682,8 @@ contains
     if (allocated(this%w_aW))     deallocate(this%w_aW, this%w_aE, this%w_aS, this%w_aN, &
                                              this%w_aB, this%w_aF, this%w_aP)
     if (allocated(this%u_tmp))    deallocate(this%u_tmp, this%v_tmp, this%w_tmp, this%p_tmp)
+    if (allocated(this%mg_aW))    deallocate(this%mg_aW, this%mg_aE, this%mg_aS, this%mg_aN, &
+                                             this%mg_aB, this%mg_aF, this%mg_aP)
     if (allocated(this%halos%send_w)) deallocate(this%halos%send_w, this%halos%recv_w, &
                                                  this%halos%send_e, this%halos%recv_e, &
                                                  this%halos%send_s, this%halos%recv_s, &
@@ -1858,8 +1869,6 @@ contains
     real(dp)    :: conv_W, conv_E, conv_S, conv_N, conv_B, conv_F
     real(dp)    :: FE, FW, FN, FS, FF, FB, diag_comp, reg_p
     logical     :: is_al, use_aal, use_tens, use_conv, use_ssp, is_wall, is_solid
-    real(dp), allocatable :: mg_aW(:,:,:), mg_aE(:,:,:), mg_aS(:,:,:), mg_aN(:,:,:)
-    real(dp), allocatable :: mg_aB(:,:,:), mg_aF(:,:,:), mg_aP(:,:,:)
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
     dx = mesh%dx; dy = mesh%dy; dz = mesh%dz
@@ -2273,46 +2282,46 @@ contains
                                      this%pcd_aS, this%pcd_aN, this%pcd_aB, this%pcd_aF, this%pcd_aP)
        end if
 
-       ! Mise à jour des 3 Multigrilles vitesse Fu, Fv, Fw (El Ouafa C&F 2023 §2.3.2 & §3.1)
+       ! Mise à jour des 3 Multigrilles vitesse Fu, Fv, Fw (Zero-Allocation via buffers pré-alloués)
        if (this%u_mg%is_init .and. this%v_mg%is_init .and. this%w_mg%is_init) then
-          allocate(mg_aW(nx,ny,nz), mg_aE(nx,ny,nz), mg_aS(nx,ny,nz), mg_aN(nx,ny,nz))
-          allocate(mg_aB(nx,ny,nz), mg_aF(nx,ny,nz), mg_aP(nx,ny,nz))
-
-          mg_aW = this%u_aW(1:nx, 1:ny, 1:nz); mg_aE = this%u_aE(1:nx, 1:ny, 1:nz)
-          mg_aS = this%u_aS(1:nx, 1:ny, 1:nz); mg_aN = this%u_aN(1:nx, 1:ny, 1:nz)
-          mg_aB = this%u_aB(1:nx, 1:ny, 1:nz); mg_aF = this%u_aF(1:nx, 1:ny, 1:nz)
-          mg_aP = this%u_aP(1:nx, 1:ny, 1:nz)
+          this%mg_aW = this%u_aW(1:nx, 1:ny, 1:nz); this%mg_aE = this%u_aE(1:nx, 1:ny, 1:nz)
+          this%mg_aS = this%u_aS(1:nx, 1:ny, 1:nz); this%mg_aN = this%u_aN(1:nx, 1:ny, 1:nz)
+          this%mg_aB = this%u_aB(1:nx, 1:ny, 1:nz); this%mg_aF = this%u_aF(1:nx, 1:ny, 1:nz)
+          this%mg_aP = this%u_aP(1:nx, 1:ny, 1:nz)
           if (mesh%is_boundary_right) then
              if (cfg%bc_right%btype == BC_NEUMANN) then
-                mg_aP(nx, :, :) = max(1.0e-15_dp, mg_aP(nx, :, :) - mg_aE(nx, :, :))
+                this%mg_aP(nx, :, :) = max(1.0e-15_dp, this%mg_aP(nx, :, :) - this%mg_aE(nx, :, :))
              end if
-             mg_aE(nx, :, :) = 0.0_dp
+             this%mg_aE(nx, :, :) = 0.0_dp
           end if
-          call mg_update_operator_3d(this%u_mg, mg_aW, mg_aE, mg_aS, mg_aN, mg_aB, mg_aF, mg_aP)
+          call mg_update_operator_3d(this%u_mg, this%mg_aW, this%mg_aE, this%mg_aS, this%mg_aN, &
+                                     this%mg_aB, this%mg_aF, this%mg_aP)
 
-          mg_aW = this%v_aW(1:nx, 1:ny, 1:nz); mg_aE = this%v_aE(1:nx, 1:ny, 1:nz)
-          mg_aS = this%v_aS(1:nx, 1:ny, 1:nz); mg_aN = this%v_aN(1:nx, 1:ny, 1:nz)
-          mg_aB = this%v_aB(1:nx, 1:ny, 1:nz); mg_aF = this%v_aF(1:nx, 1:ny, 1:nz)
-          mg_aP = this%v_aP(1:nx, 1:ny, 1:nz)
+          this%mg_aW = this%v_aW(1:nx, 1:ny, 1:nz); this%mg_aE = this%v_aE(1:nx, 1:ny, 1:nz)
+          this%mg_aS = this%v_aS(1:nx, 1:ny, 1:nz); this%mg_aN = this%v_aN(1:nx, 1:ny, 1:nz)
+          this%mg_aB = this%v_aB(1:nx, 1:ny, 1:nz); this%mg_aF = this%v_aF(1:nx, 1:ny, 1:nz)
+          this%mg_aP = this%v_aP(1:nx, 1:ny, 1:nz)
           if (mesh%is_boundary_top) then
              if (cfg%bc_top%btype == BC_NEUMANN) then
-                mg_aP(:, ny, :) = max(1.0e-15_dp, mg_aP(:, ny, :) - mg_aN(:, ny, :))
+                this%mg_aP(:, ny, :) = max(1.0e-15_dp, this%mg_aP(:, ny, :) - this%mg_aN(:, ny, :))
              end if
-             mg_aN(:, ny, :) = 0.0_dp
+             this%mg_aN(:, ny, :) = 0.0_dp
           end if
-          call mg_update_operator_3d(this%v_mg, mg_aW, mg_aE, mg_aS, mg_aN, mg_aB, mg_aF, mg_aP)
+          call mg_update_operator_3d(this%v_mg, this%mg_aW, this%mg_aE, this%mg_aS, this%mg_aN, &
+                                     this%mg_aB, this%mg_aF, this%mg_aP)
 
-          mg_aW = this%w_aW(1:nx, 1:ny, 1:nz); mg_aE = this%w_aE(1:nx, 1:ny, 1:nz)
-          mg_aS = this%w_aS(1:nx, 1:ny, 1:nz); mg_aN = this%w_aN(1:nx, 1:ny, 1:nz)
-          mg_aB = this%w_aB(1:nx, 1:ny, 1:nz); mg_aF = this%w_aF(1:nx, 1:ny, 1:nz)
-          mg_aP = this%w_aP(1:nx, 1:ny, 1:nz)
+          this%mg_aW = this%w_aW(1:nx, 1:ny, 1:nz); this%mg_aE = this%w_aE(1:nx, 1:ny, 1:nz)
+          this%mg_aS = this%w_aS(1:nx, 1:ny, 1:nz); this%mg_aN = this%w_aN(1:nx, 1:ny, 1:nz)
+          this%mg_aB = this%w_aB(1:nx, 1:ny, 1:nz); this%mg_aF = this%w_aF(1:nx, 1:ny, 1:nz)
+          this%mg_aP = this%w_aP(1:nx, 1:ny, 1:nz)
           if (mesh%is_boundary_front) then
              if (cfg%bc_front%btype == BC_NEUMANN) then
-                mg_aP(:, :, nz) = max(1.0e-15_dp, mg_aP(:, :, nz) - mg_aF(:, :, nz))
+                this%mg_aP(:, :, nz) = max(1.0e-15_dp, this%mg_aP(:, :, nz) - this%mg_aF(:, :, nz))
              end if
-             mg_aF(:, :, nz) = 0.0_dp
+             this%mg_aF(:, :, nz) = 0.0_dp
           end if
-          call mg_update_operator_3d(this%w_mg, mg_aW, mg_aE, mg_aS, mg_aN, mg_aB, mg_aF, mg_aP)
+          call mg_update_operator_3d(this%w_mg, this%mg_aW, this%mg_aE, this%mg_aS, this%mg_aN, &
+                                     this%mg_aB, this%mg_aF, this%mg_aP)
        end if
     end if
   end subroutine ns_assemble_precond_blocks_3d
@@ -2639,7 +2648,26 @@ contains
 
                 r_val = cfg%k_aal * max(r_in, max(r_conv, max(r_grav, &
                         max(r_pres, max(r_visc, max(r_cap, r_brink))))))
-                fields%r_aal(i, j, k) = max(1.0e-12_dp, r_val)
+                r_val = max(1.0e-12_dp, r_val)
+                if (cfg%compressible .and. cfg%solver_type == SOLVER_CAAL .and. allocated(fields%chi_T)) then
+                   if (fields%chi_T(i, j, k) > 1.0e-15_dp) then
+                      r_val = r_val / (1.0_dp + r_val * (fields%chi_T(i, j, k) / dt_safe))
+                   end if
+                end if
+                fields%r_aal(i, j, k) = r_val
+             end do
+          end do
+       end do
+    end if
+    if (cfg%aal_mode == AAL_ALGEBRAIC .and. cfg%compressible .and. &
+        cfg%solver_type == SOLVER_CAAL .and. allocated(fields%chi_T)) then
+       do k = 1_ip, nz
+          do j = 1_ip, ny
+             do i = 1_ip, nx
+                if (fields%chi_T(i, j, k) > 1.0e-15_dp) then
+                   fields%r_aal(i, j, k) = fields%r_aal(i, j, k) / &
+                        (1.0_dp + fields%r_aal(i, j, k) * (fields%chi_T(i, j, k) / dt_safe))
+                end if
              end do
           end do
        end do

@@ -45,6 +45,7 @@ module module_simulation_3d
      type(scalar_vsm_3d_t)    :: scalar_vsm
      type(scalar_vsm_3d_t)    :: sediment_vsm
      type(vtk_writer_3d_t)    :: vtk_writer
+     real(dp), allocatable    :: x_vec_buf(:), rhs_vec_buf(:)
      real(dp)                 :: current_time = 0.0_dp
      logical                  :: is_init = .false.
   contains
@@ -140,6 +141,8 @@ contains
     end if
 
     call this%ns_solver%init(this%mesh, this%config)
+    allocate(this%x_vec_buf(this%ns_solver%n_owned_total),   source=0.0_dp)
+    allocate(this%rhs_vec_buf(this%ns_solver%n_owned_total), source=0.0_dp)
     this%is_init = .true.
     ok = .true.
   end function sim3d_init_from_config
@@ -152,6 +155,8 @@ contains
     call free_vof_markers_3d()
     call this%vtk_writer%finalize()
     call this%ns_solver%destroy()
+    if (allocated(this%x_vec_buf))   deallocate(this%x_vec_buf)
+    if (allocated(this%rhs_vec_buf)) deallocate(this%rhs_vec_buf)
     call this%fields%free()
     call destroy_mesh_3d(this%mesh)
     this%is_init = .false.
@@ -350,7 +355,6 @@ contains
 
     integer(ip) :: n, uz, it_k, it_p, i, j, k, nx, ny, nz
     real(dp)    :: div_v, max_loc, s_eff, kd_fac
-    real(dp), allocatable :: x_vec(:), rhs_vec(:)
 
     nx = this%mesh%nx_local; ny = this%mesh%ny_local; nz = this%mesh%nz_local
     n  = this%ns_solver%n_owned_total
@@ -435,17 +439,22 @@ contains
 
     call this%ns_solver%assemble_preconditioner_blocks(this%mesh, this%config, this%fields, dt)
 
-    allocate(x_vec(n), rhs_vec(n))
+    if (.not. allocated(this%x_vec_buf) .or. size(this%x_vec_buf) /= n) then
+       if (allocated(this%x_vec_buf))   deallocate(this%x_vec_buf)
+       if (allocated(this%rhs_vec_buf)) deallocate(this%rhs_vec_buf)
+       allocate(this%x_vec_buf(n), this%rhs_vec_buf(n))
+    end if
     lin_iters = 0_ip
     max_div   = 0.0_dp
 
     select case (this%config%solver_type)
     case (SOLVER_MONOLITHIC)
-       call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, x_vec)
-       call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, rhs_vec)
-       call solve_linear_system_3d(this%ns_solver, this%mesh, this%config, this%fields, dt, rhs_vec, x_vec, it_k)
+       call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, this%x_vec_buf)
+       call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, this%rhs_vec_buf)
+       call solve_linear_system_3d(this%ns_solver, this%mesh, this%config, this%fields, dt, &
+                                   this%rhs_vec_buf, this%x_vec_buf, it_k)
        lin_iters = it_k
-       call this%ns_solver%unpack_vector(this%mesh, this%config, x_vec, this%fields)
+       call this%ns_solver%unpack_vector(this%mesh, this%config, this%x_vec_buf, this%fields)
        max_loc = 0.0_dp
        do k = 1_ip, nz
           do j = 1_ip, ny
@@ -461,21 +470,23 @@ contains
        max_div = global_max(max_loc, this%mesh%comm)
 
     case (SOLVER_STANDARD_PROJECTION)
-       call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, x_vec)
-       call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, rhs_vec)
-       call solve_linear_system_3d(this%ns_solver, this%mesh, this%config, this%fields, dt, rhs_vec, x_vec, it_k)
-       call this%ns_solver%unpack_vector(this%mesh, this%config, x_vec, this%fields)
+       call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, this%x_vec_buf)
+       call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, this%rhs_vec_buf)
+       call solve_linear_system_3d(this%ns_solver, this%mesh, this%config, this%fields, dt, &
+                                   this%rhs_vec_buf, this%x_vec_buf, it_k)
+       call this%ns_solver%unpack_vector(this%mesh, this%config, this%x_vec_buf, this%fields)
        call this%solve_standard_projection(dt, it_p, max_div)
        lin_iters = it_k + it_p
 
     case default
        ! AL / AAL / C-AAL avec boucle d'Uzawa (Vincent et al. C&F 2004 Éq. 10 & JCP 2014 Éq. 8)
        do uz = 1_ip, max(1_ip, this%config%uzawa_iter)
-          call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, x_vec)
-          call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, rhs_vec)
-          call solve_linear_system_3d(this%ns_solver, this%mesh, this%config, this%fields, dt, rhs_vec, x_vec, it_k)
+          call this%ns_solver%pack_vector(this%mesh, this%config, this%fields, this%x_vec_buf)
+          call this%ns_solver%assemble_rhs(this%mesh, this%config, this%fields, dt, this%rhs_vec_buf)
+          call solve_linear_system_3d(this%ns_solver, this%mesh, this%config, this%fields, dt, &
+                                      this%rhs_vec_buf, this%x_vec_buf, it_k)
           lin_iters = lin_iters + it_k
-          call this%ns_solver%unpack_vector(this%mesh, this%config, x_vec, this%fields)
+          call this%ns_solver%unpack_vector(this%mesh, this%config, this%x_vec_buf, this%fields)
           call this%ns_solver%update_pressure_al(this%mesh, this%config, this%fields, dt, max_div)
           if (max_div <= this%config%uzawa_tol) exit
        end do

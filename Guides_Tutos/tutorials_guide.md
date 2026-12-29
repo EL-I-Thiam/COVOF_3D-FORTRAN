@@ -700,6 +700,52 @@ Activer en option la **décomposition du tenseur visqueux en 4 viscosités** $(\
 
 ---
 
-# SEMAINE 4 — Sections Réservées (Mises à Jour Pas à Pas)
+# SEMAINE 4 — Compressible *All-Mach* (Acoustique 3D / NASG), Multiphysique Complète & Scaling HPC (`v1.0.0-alpha`)
 
-- **Semaine 4 (T14)** : sera renseigné lors de la validation multiphysique industrielle finale (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM) et de la campagne de scaling HPC.
+---
+
+## Tutoriel 14 (T14) — Onde Acoustique Sphérique 3D (`R19`), Multiphysique Complète (`R20`) & Campagne de Scaling HPC
+
+### 1. Objectif pédagogique
+Mettre en œuvre les cas de validation finale de la Semaine 4 :
+1. **Onde acoustique sphérique 3D (`R19`)** : vérifier la propagation radiale à la célérité $c_s = \sqrt{\gamma r T} = 347{,}2\,\text{m/s}$, la symétrie sphérique 3D ($< 10^{-11}$) et la conservation exacte de la masse sous `SSP-RK3 + Énergie totale` (incluant dissipation visqueuse et conduction thermique de Fourier).
+2. **Cas multiphysique industriel 3D complet (`R20`)** : coupler simultanément dans un même JSON **VOF 3D (`PLIC`/`WEYMOUTH_YUE`) + Obstacles Darcy-Brinkman (`SINUS_3D` + `SPHERE`) + LES 3D `WALE` + Biofilm actif B0–B4 + Scalaire confiné `VSM_CVI` + Sédiments `RICHARDSON_ZAKI`**.
+3. **Campagne de scaling HPC fort/faible (`bench_s4_hpc_scaling_3d`)** : mesurer sur votre machine le débit (`MDOFs/s`) et le nombre d'itérations sur $64^3$ (`>1,05M` DDLs) en comparant `BT_PCD_GMG` et `BT_SBP_GMG`.
+
+### 2. Extrait JSON — Onde Acoustique Sphérique 3D (`R19`)
+```json
+{
+  "case_name": "tuto14_acoustic_pulse_3d",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "compressible": true, "enable_ssp_rk3_momentum": true, "enable_energy": true,
+    "T_ref": 300.0, "Cp": 1004.675, "k_thermal": 0.026,
+    "fluid1": { "rho": 1.16, "mu": 1.8e-5, "eos": "IDEAL_GAS", "gamma": 1.4, "r_gas": 287.05, "cv": 717.625 }
+  },
+  "initial_condition": {
+    "type": "ACOUSTIC_PULSE", "p_init": 1.0e5, "pert_amp": 200.0,
+    "xc": 0.5, "yc": 0.5, "zc": 0.5, "r0": 0.10
+  },
+  "time": { "dt": 5.0e-5, "t_final": 5.0e-4, "adaptive_dt": false, "time_scheme": "EULER" },
+  "solver": { "type": "MONOLITHIC", "linear_solver": "BICGSTAB2", "precond_type": "BT_SBP_GMG", "tol": 1e-10 }
+}
+```
+
+### 3. Lancer la campagne de scaling HPC Release (`bench_s4_hpc_scaling_3d`)
+```bash
+cmake -S . -B build_release -DCMAKE_BUILD_TYPE=Release
+cmake --build build_release --target bench_s4_hpc_scaling_3d -j4
+
+# Scaling fort 64^3 (1,05M DDLs) : BT_PCD_GMG vs BT_SBP_GMG
+for P in 1 2 4; do mpirun -np $P ./build_release/bench_s4_hpc_scaling_3d --strong --pcd; done
+for P in 1 2 4; do mpirun -np $P ./build_release/bench_s4_hpc_scaling_3d --strong; done
+
+# Scaling faible 24^3/rang
+for P in 1 2 4; do mpirun -np $P ./build_release/bench_s4_hpc_scaling_3d --weak; done
+```
+
+### 4. Résultats vérifiés (`v1.0.0-alpha`)
+- **`R19` (Onde acoustique 3D, `np=4`)** : `dp_ring = 12.3 Pa`, asymétrie sphérique **`4.0e-12`**, parité MPI **`3.25e-08`** en `0,57 s`.
+- **`R20` (Multiphysique 3D complète, `np=4`)** : `maxB = 0.561`, `max_mut = 1.0e-01`, `div = 1.96e-07`, parité MPI **`7.81e-04`** en `0,47 s`.
+- **Scaling fort $64^3$ (Apple M1 P-cores)** : `BT_PCD_GMG` converge en **`8,40 it/pas`** (invariants `np=1, 2, 4`), soit **2,67× moins d'itérations** et **2,35× à 3,05× plus rapide** que `BT_SBP_GMG` (`4,43 s/pas` à `np=2`). Voir `docs/RAPPORT_VALIDATION_S4_HPC_RELEASE.md`.

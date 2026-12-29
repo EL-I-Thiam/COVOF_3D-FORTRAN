@@ -218,4 +218,18 @@ if(COVOF3D_ENABLE_TESTS)
             COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_tensorial_aal_3d>
         )
     endforeach()
+
+    add_executable(test_compressible_nasg_3d tests/test_compressible_nasg_3d.f90)
+    target_compile_options(test_compressible_nasg_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_compressible_nasg_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 8)
+        add_test(
+            NAME s4_compressible_nasg_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_compressible_nasg_3d>
+        )
+    endforeach()
+
+    add_executable(bench_s4_hpc_scaling_3d tests/bench_s4_hpc_scaling_3d.f90)
+    target_compile_options(bench_s4_hpc_scaling_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(bench_s4_hpc_scaling_3d PRIVATE covof3d_core MPI::MPI_Fortran)
 endif()

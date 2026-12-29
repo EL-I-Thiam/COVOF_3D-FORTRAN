@@ -20,9 +20,9 @@ module module_compressible_3d
   use module_precision,   only: dp, ip
   use module_constants
   use module_eos,         only: eos_compute_chi_T, eos_compute_density, eos_compute_beta_thermal, &
-                                eos_compute_temperature, eos_compute_internal_energy
+                                eos_compute_temperature, eos_compute_internal_energy, eos_compute_sound_speed
   use module_config,      only: config_t
-  use module_mesh_3d,     only: mesh_3d_t, x_center
+  use module_mesh_3d,     only: mesh_3d_t, x_center, y_center, z_center
   use module_fields_3d,   only: flow_fields_3d_t
   use module_mpi_comm_3d, only: sync_cell_scalar_3d, sync_u_3d, sync_v_3d, sync_w_3d, &
                                 exchange_tvd_second_ring_3d
@@ -68,7 +68,8 @@ contains
     type(config_t),         intent(in)    :: cfg
 
     integer(ip) :: i, j, k, nx, ny, nz
-    real(dp)    :: x, uc, vc, wc, v_sq, e_int, r_eff, gam_eff, cf
+    real(dp)    :: x, y, z, r2, sig2, dp_val, p0_bg, c_snd, rho0_bg, t0_bg
+    real(dp)    :: uc, vc, wc, v_sq, e_int, r_eff, gam_eff, cf
 
     if (.not. cfg%compressible .or. .not. allocated(fields%chi_T)) return
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
@@ -92,6 +93,39 @@ contains
                 fields%T(i, j, k)      = fields%p(i, j, k) / (fields%rho(i, j, k) * r_eff)
                 fields%energy(i, j, k) = fields%p(i, j, k) / ((gam_eff - 1.0_dp) * fields%rho(i, j, k))
                 fields%rho_e(i, j, k)  = fields%rho(i, j, k) * fields%energy(i, j, k)
+             end do
+          end do
+       end do
+    else if (cfg%ic_type == IC_ACOUSTIC_PULSE) then
+       ! Impulsion acoustique sphérique 3D (onde acoustique en 1/r à célérité c_s)
+       p0_bg   = merge(cfg%ic_p0, 1.01325e5_dp, cfg%ic_p0 > 0.0_dp)
+       t0_bg   = merge(cfg%T_ref, 300.0_dp,     cfg%T_ref > 0.0_dp)
+       rho0_bg = eos_compute_density(cfg%eos1_type, cfg%rho1, cfg%chi_T1, p0_bg, t0_bg, &
+                                     cfg%r_gas1, p0_bg, cfg%p_inf1, cfg%b_nasg1, cfg%gamma1, cfg%cv1)
+       c_snd   = eos_compute_sound_speed(cfg%eos1_type, rho0_bg, cfg%chi_T1, p0_bg, t0_bg, &
+                                         cfg%gamma1, cfg%r_gas1, cfg%p_inf1, cfg%b_nasg1)
+       sig2    = max(1.0e-6_dp, cfg%ic_radius * cfg%ic_radius)
+       fields%u = 0.0_dp; fields%v = 0.0_dp; fields%w = 0.0_dp
+       do k = 1_ip, nz
+          z = z_center(mesh, k)
+          do j = 1_ip, ny
+             y = y_center(mesh, j)
+             do i = 1_ip, nx
+                x  = x_center(mesh, i)
+                r2 = (x - cfg%ic_center_x)**2 + (y - cfg%ic_center_y)**2 + (z - cfg%ic_center_z)**2
+                dp_val = cfg%ic_pert_amp * exp(-r2 / sig2)
+                fields%p(i, j, k)   = p0_bg + dp_val
+                fields%rho(i, j, k) = max(1.0e-6_dp, rho0_bg + dp_val / max(1.0e-12_dp, c_snd * c_snd))
+                if (cfg%eos1_type == EOS_IDEAL_GAS) then
+                   r_eff = merge(cfg%r_gas1, 287.05_dp, cfg%r_gas1 > 0.0_dp)
+                   fields%T(i, j, k) = fields%p(i, j, k) / (fields%rho(i, j, k) * r_eff)
+                else
+                   fields%T(i, j, k) = t0_bg
+                end if
+                e_int = eos_compute_internal_energy(cfg%eos1_type, fields%T(i,j,k), cfg%gamma1, &
+                             cfg%r_gas1, cfg%cv1, cfg%p_inf1, cfg%b_nasg1, cfg%q_nasg1, fields%rho(i,j,k))
+                fields%energy(i, j, k) = e_int
+                fields%rho_e(i, j, k)  = fields%rho(i, j, k) * e_int
              end do
           end do
        end do
@@ -628,12 +662,24 @@ contains
 
     integer(ip) :: i, j, k, nx, ny, nz
     real(dp)    :: pe, pw, pn, ps, pf, pb, div_pv, uc, vc, wc, v_sq, src_body, cf, t1, t2
+    real(dp)    :: dx, dy, dz, dudx, dvdy, dwdz, dudy, dvdx, dudz, dwdx, dvdz, dwdy, div_c
+    real(dp)    :: txx, tyy, tzz, txy, tyx, txz, tzx, tyz, tzy, phi_visc, lap_T, k_eff
+    real(dp)    :: z_xy, e_xy, z_xz, e_xz, z_yz, e_yz, mu_c
+    logical     :: use_tens, has_visc, has_cond
 
     if (.not. cfg%compressible .or. .not. cfg%enable_energy .or. .not. allocated(fields%rho_e)) return
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
+    dx = mesh%dx; dy = mesh%dy; dz = mesh%dz
+    use_tens = (cfg%viscous_model == VISCOUS_TENSORIAL) .and. allocated(fields%kappa_v)
+    has_visc = (cfg%mu1 > 0.0_dp .or. cfg%mu2 > 0.0_dp)
+    has_cond = (cfg%k_thermal > 0.0_dp)
 
     call sync_cell_scalar_3d(mesh, fields%p, fields%halos)
     call extrapolate_bc_scalar_3d(mesh, fields%p)
+    if (has_cond) then
+       call sync_cell_scalar_3d(mesh, fields%T, fields%halos)
+       call extrapolate_bc_scalar_3d(mesh, fields%T)
+    end if
 
     fields%T_nm1 = fields%T
     do k = 1_ip, nz
@@ -645,19 +691,82 @@ contains
              ps = 0.5_dp * (fields%p(i, j-1, k) + fields%p(i, j, k)) * fields%v(i, j, k)
              pf = 0.5_dp * (fields%p(i, j, k) + fields%p(i, j, k+1)) * fields%w(i, j, k+1)
              pb = 0.5_dp * (fields%p(i, j, k-1) + fields%p(i, j, k)) * fields%w(i, j, k)
-             div_pv = (pe - pw) / mesh%dx + (pn - ps) / mesh%dy + (pf - pb) / mesh%dz
+             div_pv = (pe - pw) / dx + (pn - ps) / dy + (pf - pb) / dz
 
              uc = 0.5_dp * (fields%u(i, j, k) + fields%u(i+1, j, k))
              vc = 0.5_dp * (fields%v(i, j, k) + fields%v(i, j+1, k))
              wc = 0.5_dp * (fields%w(i, j, k) + fields%w(i, j, k+1))
              v_sq = uc*uc + vc*vc + wc*wc
 
+             ! Dissipation visqueuse tau : grad(v) (Newtonien ou Décomposition Tensorielle)
+             phi_visc = 0.0_dp
+             if (has_visc) then
+                dudx  = (fields%u(i+1, j, k) - fields%u(i, j, k)) / dx
+                dvdy  = (fields%v(i, j+1, k) - fields%v(i, j, k)) / dy
+                dwdz  = (fields%w(i, j, k+1) - fields%w(i, j, k)) / dz
+                div_c = dudx + dvdy + dwdz
+                dudy  = 0.25_dp * ((fields%u(i,j+1,k) - fields%u(i,j-1,k)) + (fields%u(i+1,j+1,k) - fields%u(i+1,j-1,k))) / dy
+                dvdx  = 0.25_dp * ((fields%v(i+1,j,k) - fields%v(i-1,j,k)) + (fields%v(i+1,j+1,k) - fields%v(i-1,j+1,k))) / dx
+                dudz  = 0.25_dp * ((fields%u(i,j,k+1) - fields%u(i,j,k-1)) + (fields%u(i+1,j,k+1) - fields%u(i+1,j,k-1))) / dz
+                dwdx  = 0.25_dp * ((fields%w(i+1,j,k) - fields%w(i-1,j,k)) + (fields%w(i+1,j,k+1) - fields%w(i-1,j,k+1))) / dx
+                dvdz  = 0.25_dp * ((fields%v(i,j,k+1) - fields%v(i,j,k-1)) + (fields%v(i,j+1,k+1) - fields%v(i,j+1,k-1))) / dz
+                dwdy  = 0.25_dp * ((fields%w(i,j+1,k) - fields%w(i,j-1,k)) + (fields%w(i,j+1,k+1) - fields%w(i,j-1,k+1))) / dy
+                if (use_tens) then
+                   txx  = fields%kappa_v(i,j,k) * dudx + fields%lambda_v(i,j,k) * div_c
+                   tyy  = fields%kappa_v(i,j,k) * dvdy + fields%lambda_v(i,j,k) * div_c
+                   tzz  = fields%kappa_v(i,j,k) * dwdz + fields%lambda_v(i,j,k) * div_c
+                   z_xy = 0.25_dp * (fields%zeta_xy(i,j,k) + fields%zeta_xy(i+1,j,k) + &
+                                     fields%zeta_xy(i,j+1,k) + fields%zeta_xy(i+1,j+1,k))
+                   e_xy = 0.25_dp * (fields%eta_xy(i,j,k) + fields%eta_xy(i+1,j,k) + &
+                                     fields%eta_xy(i,j+1,k) + fields%eta_xy(i+1,j+1,k))
+                   z_xz = 0.25_dp * (fields%zeta_xz(i,j,k) + fields%zeta_xz(i+1,j,k) + &
+                                     fields%zeta_xz(i,j,k+1) + fields%zeta_xz(i+1,j,k+1))
+                   e_xz = 0.25_dp * (fields%eta_xz(i,j,k) + fields%eta_xz(i+1,j,k) + &
+                                     fields%eta_xz(i,j,k+1) + fields%eta_xz(i+1,j,k+1))
+                   z_yz = 0.25_dp * (fields%zeta_yz(i,j,k) + fields%zeta_yz(i,j+1,k) + &
+                                     fields%zeta_yz(i,j,k+1) + fields%zeta_yz(i,j+1,k+1))
+                   e_yz = 0.25_dp * (fields%eta_yz(i,j,k) + fields%eta_yz(i,j+1,k) + &
+                                     fields%eta_yz(i,j,k+1) + fields%eta_yz(i,j+1,k+1))
+                   txy  = (z_xy - e_xy) * dudy + e_xy * dvdx
+                   tyx  = (z_xy - e_xy) * dvdx + e_xy * dudy
+                   txz  = (z_xz - e_xz) * dudz + e_xz * dwdx
+                   tzx  = (z_xz - e_xz) * dwdx + e_xz * dudz
+                   tyz  = (z_yz - e_yz) * dvdz + e_yz * dwdy
+                   tzy  = (z_yz - e_yz) * dwdy + e_yz * dvdz
+                   phi_visc = max(0.0_dp, txx*dudx + tyy*dvdy + tzz*dwdz + &
+                                          txy*dudy + tyx*dvdx + txz*dudz + tzx*dwdx + tyz*dvdz + tzy*dwdy)
+                else
+                   mu_c = fields%mu(i, j, k)
+                   txx  = mu_c * (2.0_dp * dudx - (2.0_dp / 3.0_dp) * div_c)
+                   tyy  = mu_c * (2.0_dp * dvdy - (2.0_dp / 3.0_dp) * div_c)
+                   tzz  = mu_c * (2.0_dp * dwdz - (2.0_dp / 3.0_dp) * div_c)
+                   txy  = mu_c * (dudy + dvdx)
+                   txz  = mu_c * (dudz + dwdx)
+                   tyz  = mu_c * (dvdz + dwdy)
+                   phi_visc = max(0.0_dp, txx*dudx + tyy*dvdy + tzz*dwdz + &
+                                          txy*(dudy + dvdx) + txz*(dudz + dwdx) + tyz*(dvdz + dwdy))
+                end if
+             end if
+
+             ! Conduction thermique de Fourier div(k_eff grad T)
+             lap_T = 0.0_dp
+             if (has_cond) then
+                k_eff = cfg%k_thermal
+                if (allocated(fields%mu_t)) then
+                   k_eff = k_eff + fields%mu_t(i, j, k) * cfg%Cp / max(0.1_dp, cfg%turbulence%Pr_t)
+                end if
+                lap_T = k_eff * ( &
+                     (fields%T_nm1(i+1,j,k) - 2.0_dp*fields%T_nm1(i,j,k) + fields%T_nm1(i-1,j,k)) / (dx*dx) + &
+                     (fields%T_nm1(i,j+1,k) - 2.0_dp*fields%T_nm1(i,j,k) + fields%T_nm1(i,j-1,k)) / (dy*dy) + &
+                     (fields%T_nm1(i,j,k+1) - 2.0_dp*fields%T_nm1(i,j,k) + fields%T_nm1(i,j,k-1)) / (dz*dz) )
+             end if
+
              src_body = fields%rho(i, j, k) * (cfg%gx * uc + cfg%gy * vc + cfg%gz * wc) + &
                         0.5_dp * (fields%fx_sigma(i,j,k) + fields%fx_sigma(i+1,j,k)) * uc + &
                         0.5_dp * (fields%fy_sigma(i,j,k) + fields%fy_sigma(i,j+1,k)) * vc + &
                         0.5_dp * (fields%fz_sigma(i,j,k) + fields%fz_sigma(i,j,k+1)) * wc
 
-             fields%rho_e(i, j, k)  = fields%rhoe_star(i, j, k) + dt * (-div_pv + src_body)
+             fields%rho_e(i, j, k)  = fields%rhoe_star(i, j, k) + dt * (-div_pv + phi_visc + lap_T + src_body)
              fields%energy(i, j, k) = fields%rho_e(i, j, k) / max(1.0e-6_dp, fields%rho(i, j, k))
 
              t1 = eos_compute_temperature(cfg%eos1_type, fields%energy(i,j,k), v_sq, cfg%gamma1, &

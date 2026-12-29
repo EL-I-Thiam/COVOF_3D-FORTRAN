@@ -1,7 +1,7 @@
 # Guide de Développement — COVOF-3D (Fortran 2018 / MPI-3)
 
 > **Public cible** : Développeurs et chercheurs contribuant au noyau **COVOF-3D** au fil des 4 semaines de la feuille de route.  
-> **État documenté** : **Fin de Semaine 3 + Conformité El Ouafa FC/BT (Incompressible & Compressible *All-Mach*)** — mis à jour à chaque jalon hebdomadaire.
+> **État documenté** : **`v1.0.0-alpha` — Fin de Semaine 4 (21 modules `.f90`, Zero-Allocation boucle temporelle, `31/31` CTest, `20/20` Régression, CI GitHub Actions)**.
 
 ---
 
@@ -20,7 +20,8 @@ Tout fichier `.f90` du dépôt doit compiler **sans le moindre avertissement** s
 3. **Évaluation stricte de `merge(a, b, mask)`** : Fortran évalue **toujours** `a` et `b` avant le test ; ne jamais utiliser `merge` pour protéger un indice hors bornes (utiliser `if/else`, sinon `-fcheck=all` échoue).
 4. **Insensibilité à la casse des symboles** : ne jamais nommer une variable locale identiquement à une constante de module (ex. `obs_box` vs `OBS_BOX`, `ap` vs `aP`).
 5. **Piège `SIGILL` sur Apple Silicon ARM64** : sous `-ffpe-trap=invalid,zero,overflow`, tout débordement numérique déclenche `SIGILL` (signal 4). Les récurrences Krylov (ex. MR(2) dans `BiCGSTAB(2)`) doivent être **normalisées** pour être invariantes d'échelle.
-6. **Politique Zero-Allocation dans les boucles chaudes** : les tampons de communication MPI (`halo_buffers_3d_t`) et les niveaux du Multigrille (`mg_level_3d_t`) sont pré-alloués une seule fois à l'initialisation.
+- **Politique Zero-Allocation vérifiée (S4)** : les vecteurs linéaires (`x_vec_buf, rhs_vec_buf` dans `simulation_3d_t`), les tampons GMG (`mg_aW..mg_aP` dans `navier_stokes_3d_t`), les 5 hiérarchies GMG et les tampons de halos MPI sont pré-alloués une seule fois à l'initialisation ; **zéro allocation dynamique par pas de temps**.
+- **CI GitHub Actions (S4)** : `.github/workflows/ci_f2018.yml` vérifie à chaque push/PR/tag la limite 132 colonnes, le build Debug strict (`31/31` CTest) et la régression Release (`--mode quick`). Voir `docs/RAPPORT_VALIDATION_S4_HPC_RELEASE.md`.
 
 ---
 

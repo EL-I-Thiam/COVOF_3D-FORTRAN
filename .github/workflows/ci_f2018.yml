@@ -1,0 +1,50 @@
+name: COVOF-3D Fortran 2018 / MPI-3 CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-verify:
+    name: Strict Fortran 2018 Debug CTest & Release Regression
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install gfortran, Open MPI, CMake, and Python
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran openmpi-bin libopenmpi-dev cmake python3
+
+      - name: Check Fortran 2018 132-column compliance
+        run: |
+          bad=$(awk 'length($0) > 132 {print FILENAME ":" FNR ": len=" length($0)}' src/*.f90 tests/*.f90)
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: Configure & Build Debug (strict -std=f2018 -Werror -fcheck=all)
+        run: |
+          cmake -S . -B build_debug -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build_debug -j2
+
+      - name: Run full Fortran 2018 / MPI-3 CTest suite (31 tests)
+        env:
+          OMPI_ALLOW_RUN_AS_ROOT: "1"
+          OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+        run: |
+          ctest --test-dir build_debug --output-on-failure
+
+      - name: Build Release (-O3 -Werror) & Run Quick End-to-End Regression Suite
+        env:
+          OMPI_ALLOW_RUN_AS_ROOT: "1"
+          OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+        run: |
+          cd Guides_Tutos/Regression_Suite
+          ./run_regression.sh --build --mode quick
