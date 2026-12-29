@@ -104,11 +104,8 @@ def parse_vtr_binary(vtr_path: Path) -> Tuple[Tuple[int, ...], Dict[str, List[An
     return ext, arrays
 
 
-def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any]]:
-    pvtrs = sorted(out_dir.glob("*.pvtr"))
-    if not pvtrs:
-        raise FileNotFoundError(f"Aucun fichier .pvtr trouve dans {out_dir}")
-    pvtr_path = pvtrs[-1]
+def load_pvtr_file(pvtr_path: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any]]:
+    out_dir = pvtr_path.parent
     root = ET.parse(pvtr_path).getroot()
     pgrid = root.find("PRectilinearGrid")
     if pgrid is None:
@@ -117,6 +114,7 @@ def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
     nx_g, ny_g, nz_g = whole[1] - whole[0], whole[3] - whole[2], whole[5] - whole[4]
 
     n_tot = nx_g * ny_g * nz_g
+    c_g = [0.0] * n_tot
     u_g = [0.0] * n_tot
     v_g = [0.0] * n_tot
     w_g = [0.0] * n_tot
@@ -136,6 +134,7 @@ def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
             dx = arr["x_coords"][1] - arr["x_coords"][0]
             dy = arr["y_coords"][1] - arr["y_coords"][0]
             dz = arr["z_coords"][1] - arr["z_coords"][0]
+        c_arr = arr["PhaseIndicator"]
         vel = arr["Velocity"]
         pres = arr["Pressure"]
         temp = arr["Temperature"]
@@ -148,6 +147,7 @@ def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
                 for i in range(nx):
                     ig = xs + i
                     g_idx = ig + nx_g * (jg + ny_g * kg)
+                    c_g[g_idx] = c_arr[loc_idx]
                     u_g[g_idx] = vel[3 * loc_idx]
                     v_g[g_idx] = vel[3 * loc_idx + 1]
                     w_g[g_idx] = vel[3 * loc_idx + 2]
@@ -160,8 +160,15 @@ def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
         "pvtr": pvtr_path.name,
         "n_pieces": n_pieces,
         "dx": dx, "dy": dy, "dz": dz,
-        "u": u_g, "v": v_g, "w": w_g, "p": p_g, "T": t_g, "mask": mask_g,
+        "C": c_g, "u": u_g, "v": v_g, "w": w_g, "p": p_g, "T": t_g, "mask": mask_g,
     }
+
+
+def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any]]:
+    pvtrs = sorted(out_dir.glob("*.pvtr"))
+    if not pvtrs:
+        raise FileNotFoundError(f"Aucun fichier .pvtr trouve dans {out_dir}")
+    return load_pvtr_file(pvtrs[-1])
 
 
 def load_history_csv(out_dir: Path) -> List[Dict[str, float]]:
@@ -376,6 +383,72 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
         if max_u_solid > params["max_solid_speed"]:
             reasons.append(f"max_u_solid_interior={max_u_solid:.3e} > {params['max_solid_speed']:.3e}")
 
+    elif check == "leveque_vortex_3d":
+        pvtrs = sorted(out_dir.glob("*.pvtr"))
+        if len(pvtrs) < 2:
+            reasons.append(f"Attendu >= 2 fichiers .pvtr (t=0 et t=T), trouve {len(pvtrs)}")
+        else:
+            _, d0 = load_pvtr_file(pvtrs[0])
+            _, d1 = load_pvtr_file(pvtrs[-1])
+            c0 = d0["C"]
+            c1 = d1["C"]
+            v0 = sum(c0)
+            v1 = sum(c1)
+            rel_dv = abs(v1 - v0) / max(1.0e-30, v0)
+            rel_l1 = sum(abs(a - b) for a, b in zip(c1, c0)) / max(1.0e-30, v0)
+            c_min = min(c1)
+            c_max = max(c1)
+            metrics["rel_dv"] = rel_dv
+            metrics["rel_l1_vof"] = rel_l1
+            metrics["c_min"] = c_min
+            metrics["c_max"] = c_max
+            if rel_dv > params["max_rel_dv"]:
+                reasons.append(f"rel_dv={rel_dv:.3e} > {params['max_rel_dv']:.3e}")
+            if rel_l1 > params["max_rel_l1"]:
+                reasons.append(f"rel_l1_vof={rel_l1:.4f} > {params['max_rel_l1']:.4f}")
+            if c_min < -1.0e-14 or c_max > 1.0 + 1.0e-14:
+                reasons.append(f"Bornitude violee: [{c_min:.3e}, {c_max:.3e}]")
+
+    elif check == "laplace_droplet_3d":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        dx, dy, dz = field_data["dx"], field_data["dy"], field_data["dz"]
+        xc0, yc0, zc0 = params["xc"], params["yc"], params["zc"]
+        r_in, r_out = params["r_in"], params["r_out"]
+        p_in_s = p_out_s = 0.0
+        n_in = n_out = 0
+        u_par = 0.0
+        for k in range(nz):
+            zc = (k + 0.5) * dz
+            for j in range(ny):
+                yc = (j + 0.5) * dy
+                for i in range(nx):
+                    xc = (i + 0.5) * dx
+                    idx = _idx(i, j, k, nx, ny)
+                    r = math.sqrt((xc - xc0) ** 2 + (yc - yc0) ** 2 + (zc - zc0) ** 2)
+                    if r < r_in:
+                        p_in_s += field_data["p"][idx]
+                        n_in += 1
+                    elif r > r_out:
+                        p_out_s += field_data["p"][idx]
+                        n_out += 1
+                    spd = math.sqrt(
+                        field_data["u"][idx] ** 2
+                        + field_data["v"][idx] ** 2
+                        + field_data["w"][idx] ** 2
+                    )
+                    u_par = max(u_par, spd)
+        dp_num = (p_in_s / max(1, n_in)) - (p_out_s / max(1, n_out))
+        dp_ex = params["dp_exact"]
+        dp_rel_err = abs(dp_num - dp_ex) / dp_ex
+        metrics["laplace_dp"] = dp_num
+        metrics["laplace_rel_err"] = dp_rel_err
+        metrics["u_parasitic"] = u_par
+        if dp_rel_err > params["max_dp_rel_err"]:
+            reasons.append(f"laplace_dp={dp_num:.4f} (ecart {100.0*dp_rel_err:.2f}% > {100.0*params['max_dp_rel_err']:.1f}%)")
+        if u_par > params["max_u_parasitic"]:
+            reasons.append(f"u_parasitic={u_par:.3e} > {params['max_u_parasitic']:.3e}")
+
     return len(reasons) == 0, metrics, reasons
 
 
@@ -388,7 +461,8 @@ def check_baseline_drift(
         return []
     drifts: List[str] = []
     ref = baseline[case_id]
-    for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt"):
+    for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt",
+                "rel_l1_vof", "laplace_dp"):
         if key in metrics and key in ref:
             v_cur = metrics[key]
             v_ref = ref[key]
@@ -437,6 +511,10 @@ def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool,
             parts.append(f"Nu={m['mean_nusselt']:.4f}")
         if "max_u_solid" in m:
             parts.append(f"u_sol={m['max_u_solid']:.2e} ({int(m['solid_cells'])} cells)")
+        if "rel_l1_vof" in m:
+            parts.append(f"|dV|/V0={m['rel_dv']:.2e}, L1={m['rel_l1_vof']:.4f}")
+        if "laplace_dp" in m:
+            parts.append(f"dP={m['laplace_dp']:.4f} ({100.0*m['laplace_rel_err']:.2f}%), u_par={m['u_parasitic']:.2e}")
         if "parity_max_diff" in m:
             parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
         parts.append(f"div={m.get('max_div', 0.0):.2e}")
@@ -530,9 +608,13 @@ def main() -> int:
                 else:
                     tol_p = float(case["params"].get("parity_tol", 1.0e-8))
                     max_diff = 0.0
-                    for k in ("kinetic_energy", "max_u", "u_min_centerline"):
+                    for k in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l1_vof", "rel_dv"):
                         if k in metrics and k in m1:
                             max_diff = max(max_diff, abs(metrics[k] - m1[k]))
+                    if case["check"] == "leveque_vortex_3d":
+                        _, df_n = load_latest_pvtr(out_dir)
+                        _, df_1 = load_latest_pvtr(out_1)
+                        max_diff = max(max_diff, max(abs(a - b) for a, b in zip(df_n["C"], df_1["C"])))
                     metrics["parity_max_diff"] = max_diff
                     if max_diff > tol_p:
                         reasons.append(f"Ecart parite MPI np=1/np={np_p} : {max_diff:.3e} > {tol_p:.3e}")

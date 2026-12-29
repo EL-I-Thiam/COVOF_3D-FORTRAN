@@ -1,7 +1,7 @@
 # Guide de Développement — COVOF-3D (Fortran 2018 / MPI-3)
 
 > **Public cible** : Développeurs et chercheurs contribuant au noyau **COVOF-3D** au fil des 4 semaines de la feuille de route.  
-> **État documenté** : **Fin de Semaine 1 (S1-J5)** — mis à jour à chaque jalon hebdomadaire.
+> **État documenté** : **Semaine 2 — Jours 1–2 (VOF 3D PLIC + Weymouth-Yue + CSF)** — mis à jour à chaque jalon hebdomadaire.
 
 ---
 
@@ -24,7 +24,7 @@ Tout fichier `.f90` du dépôt doit compiler **sans le moindre avertissement** s
 
 ---
 
-## 2. Cartographie des Modules (`src/` — 14 fichiers `.f90` à fin S1)
+## 2. Cartographie des Modules (`src/` — 16 fichiers `.f90` à S2-J2)
 
 | Ordre CMake | Fichier `.f90` | Types / Procédures Clés | Responsabilité |
 |---:|---|---|---|
@@ -40,8 +40,10 @@ Tout fichier `.f90` du dépôt doit compiler **sans le moindre avertissement** s
 | 10 | `module_multigrid_3d.f90` | `mg_3d_t`, `mg_init_3d`, `mg_update_operator_3d`, `mg_vcycle_3d`, `mg_destroy_3d` | Multigrille Géométrique 3D V-cycle, semi-grossissement par axe, RB-GS à parité globale `(i_g+j_g+k_g) mod 2`. |
 | 11 | `module_navier_stokes_3d.f90` | `navier_stokes_3d_t`, `ns_apply_system_matrix_3d`, `ns_assemble_rhs_3d`, `ns_assemble_precond_blocks_3d`, `ns_solve_energy_3d`, `ns_compute_mean_nusselt_hot_wall_3d` | Opérateur MAC 3D *matrix-free*, tenseur visqueux 3D complet, Darcy-Brinkman 3D, Schur 7-points + GMG, Boussinesq. |
 | 12 | `module_linear_solvers_3d.f90` | `solve_linear_system_3d`, `solve_bicgstab2_3d`, `solve_bicgstab_3d`, `solve_cg_3d`, `solve_gmres_3d`, `solve_poisson_3d`, `apply_preconditioner_3d` | Solveurs de Krylov distribués et préconditionneurs (`JACOBI`, `RB_SSOR`, `BT_SBP`, `BT_SBP_GMG`). |
-| 13 | `module_simulation_3d.f90` | `simulation_3d_t` (`init`, `init_from_config`, `step_navier_stokes`, `solve_standard_projection`, `run`, `destroy`) | Chef d'orchestre temporel, pas de temps adaptatif CFL, export final garanti. |
-| 14 | `covof3d_main.f90` | `program covof3d_main` | Point d'entrée CLI MPI-3. |
+| 13 | `module_interface_reconstruction_3d.f90` | `interface_plane_3d_t`, `unit_cube_volume_3d`, `unit_cube_alpha_3d`, `cut_box_volume_3d`, `compute_alpha_3d`, `clip_plane_in_hexahedron`, `reconstruct_slic/plic/elvira/lvira_3d` | Géométrie PLIC 3D analytique exacte $O(1)$ (Scardovelli & Zaleski 2000), polygone 3–6 sommets, normales 3D `pure`. |
+| 14 | `module_interface_vof_3d.f90` | `set_initial_conditions_vof_3d`, `advect_vof_3d`, `smooth_svof_helmholtz_3d`, `smooth_diffusion_3d`, `update_physical_properties_3d`, `compute_curvature_and_csf_3d` | Initialisation quadrature PLIC $4^3$ / $8^3$, advection conservative Weymouth-Yue 3D (6 permutations), CIAM, VOF-TVD 2nd anneau, sVOF Helmholtz (PCG+GMG), CSF + Height-Function $3\times 3$. |
+| 15 | `module_simulation_3d.f90` | `simulation_3d_t` (`init`, `init_from_config`, `step_navier_stokes`, `solve_standard_projection`, `run`, `sim3d_run_vortex_advection`, `destroy`) | Chef d'orchestre temporel (CFL + Brackbill capillaire), couplage VOF+NS, mode cinématique `VORTEX_ADVECTION`, export final garanti. |
+| 16 | `covof3d_main.f90` | `program covof3d_main` | Point d'entrée CLI MPI-3. |
 
 ### Graphe de Dépendances (Semaine 1 → Extensions Semaines 2–3)
 
@@ -90,6 +92,12 @@ Tous les tableaux 3D (`p`, `C`, `u`, `v`, `w`, `mu_xy`, `mu_xz`, `mu_yz`) partag
 Le lisseur Red-Black Gauss-Seidel 3D utilise la **parité globale** :
 $$\text{couleur}(i, j, k) = \bigl((i_{\text{start}}-1 + i) + (j_{\text{start}}-1 + j) + (k_{\text{start}}-1 + k)\bigr) \bmod 2$$
 Garantie mathématique : l'ordre de mise à jour rouge/noir est **strictement invariant** au découpage `(px, py, pz)`, d'où une parité numérique à $\le 10^{-8}$ entre `np=1`, `np=4` et `np=8`.
+
+### 3.4 Conventions VOF 3D PLIC & Parité MPI Bit-à-Bit (Semaine 2)
+- **Plan PLIC affine** : $n_x x + n_y y + n_z z + \alpha = 0$, fluide 1 ($C=1$) du côté $\le 0$ (normale $\mathbf{n}$ sortante du liquide vers le gaz).
+- **Invariance MPI des flux PLIC** : dans `sweep_plic_1d_3d`, l'ordonnée $\alpha$ est convertie en coordonnée **relative au coin local $(x_0, y_0, z_0)$ de la cellule** (`al_p = alpha + nx*x0 + ny*y0 + nz*z0`) avant `exchange_halos_scalar_3d`, assurant une parité **bit-à-bit exacte (`0.00e+00`)** entre `np=1`, `np=4` et `np=8`, y compris sur les frontières périodiques.
+- **Signe de courbure CSF / Height-Function 3D** : $\nabla C$ pointant vers le liquide ($C=1$), $\kappa = -\nabla\cdot(\nabla \tilde{C}/|\nabla\tilde{C}|) > 0$ pour une goutte convexe ($C=1$). Pour une colonne Height-Function $h = \int C\,dz$, la hauteur liquide est localement concave à **tous** les pôles d'une goutte ($h_{xx} + h_{yy} < 0$), donc le signe multiplicatif de courbure est uniformément $-1$.
+- **Piges Fortran 2018 supplémentaires (S2)** : ne pas déclarer d'argument `intent(out)` dans une `pure function` (utiliser `pure subroutine`), et éviter les égalités `==` entre `real(dp)` (`-Werror=compare-reals`, préférer un booléen `improved`).
 
 ---
 

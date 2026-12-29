@@ -8,8 +8,8 @@
 
 ## État d'Avancement (Feuille de Route 4 Semaines)
 
-- **Semaine 1 ✅ (Socle MPI 3D, GMG 3D, Navier-Stokes 3D, Thermique & Brinkman)** : `17/17` tests CTest Debug + `6/6` cas de régression end-to-end + validation physique & benchmark $64^3$ ($>1{,}05\text{M}$ DDLs).
-- **Semaine 2 🚧** : Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), Weymouth-Yue 3D, CSF, Marqueurs CVI-RK2 3D.
+- **Semaine 1 ✅ (Socle MPI 3D, GMG 3D, Navier-Stokes 3D, Thermique & Brinkman)** : `17/17` tests CTest S1 + `R01..R06` + validation physique & benchmark $64^3$ ($>1{,}05\text{M}$ DDLs).
+- **Semaine 2 🚧 (J1–J2 ✅ VOF 3D PLIC + Weymouth-Yue + CSF ; J3–J4 🚧 Marqueurs CVI 3D)** : `19/19` tests CTest Debug + `8/8` cas de régression (`R01..R08`) incluant LeVeque 3D (`|dV|/V0=4.36e-16`, parité MPI `0.00e+00`) et Laplace 3D (`1,34%`).
 - **Semaine 3 🚧** : VSM-CVI 3D, Sédiments, LES 3D (`WALE`, `SMAGORINSKY`, `VREMAN`), Biofilm EPS 3D, Compressible *All-Mach* C-AAL / NASG 3D.
 - **Semaine 4 🚧** : Validation multiphysique industrielle, profilage et scaling HPC.
 

@@ -13,9 +13,9 @@
 | **S1** | **T3** | Convection naturelle 3D $Ra=10^4$ (Boussinesq & nombre de Nusselt) | `R04` | ✅ Disponible |
 | **S1** | **T4** | Écoulement 3D autour d'une sphère immergée Darcy-Brinkman $Re=20$ ($C_d$) | `R05` | ✅ Disponible |
 | **S1** | **T5** | Confrontation des solveurs, préconditionneurs & temps de calcul jusqu'à $64^3$ | `bench_j5_solvers_3d` | ✅ Disponible |
-| **S2** | **T6** | Advection VOF 3D PLIC analytique : sphère de Zalesak & vortex de LeVeque | `R07` *(S2)* | 🚧 À venir S2 |
-| **S2** | **T7** | Goutte statique 3D (équilibre de Laplace & courants parasites CSF/CVI) | `R08` *(S2)* | 🚧 À venir S2 |
-| **S2** | **T8** | Rupture de barrage 3D (*Dam-Break*) & bulle ascendante 3D | `R09`, `R10` *(S2)* | 🚧 À venir S2 |
+| **S2** | **T6** | Advection VOF 3D PLIC analytique : vortex cisaillé de LeVeque & sphère de Zalesak | `R07` | ✅ Disponible |
+| **S2** | **T7** | Goutte statique 3D (équilibre de Laplace & courants parasites CSF + Height-Function) | `R08` | ✅ Disponible |
+| **S2** | **T8** | Marqueurs CVI-RK2 3D, rupture de barrage 3D (*Dam-Break*) & bulle ascendante 3D | `R09`, `R10` *(S2-J3/4)* | 🚧 À venir S2-J3/4 |
 | **S3** | **T9** | Transport scalaire VSM-CVI 3D & panache sédimentaire de Rouse | `R11` *(S3)* | 🚧 À venir S3 |
 | **S3** | **T10** | Turbulence LES 3D (WALE / Smagorinsky / Vreman) en canal rugueux | `R12` *(S3)* | 🚧 À venir S3 |
 | **S3** | **T11** | Biofilm EPS 3D (perméabilité Kozeny-Carman & contrainte de von Mises) | `R13` *(S3)* | 🚧 À venir S3 |
@@ -259,8 +259,116 @@ Consultez l'analyse chiffrée complète dans `docs/RAPPORT_VALIDATION_J5_SEMAINE
 
 ---
 
-# SEMAINES 2 à 4 — Sections Réservées (Mises à Jour Pas à Pas)
+# SEMAINE 2 — Capture d'Interface Diphasique VOF 3D (PLIC Analytique, Weymouth-Yue & CSF)
 
-- **Semaine 2 (T6–T8)** : seront renseignés dès l'implémentation de `module_interface_reconstruction_3d.f90`, `module_interface_vof_3d.f90` et `module_markers_3d.f90` (PLIC analytique 3D, Weymouth-Yue 3D, CSF, CVI-RK2 3D).
+---
+
+## Tutoriel 6 (T6) — Vortex Cisaillé 3D de LeVeque & Sphère Entaillée de Zalesak
+
+### 1. Objectif pédagogique
+Valider la reconstruction géométrique PLIC 3D analytique exacte (Scardovelli & Zaleski 2000) et l'advection conservative **Weymouth-Yue 3D** (6 permutations directionnelles cycliques) en mode cinématique `VORTEX_ADVECTION`, en vérifiant :
+- la conservation de masse à précision machine ($|\Delta V|/V_0 < 10^{-15}$),
+- la bornitude stricte $C \in [0, 1]$,
+- la réversibilité géométrique aller-retour (erreur $L_1$) et la parité bit-à-bit MPI (`np=1` vs `np=4`).
+
+### 2. Champ cinématique solénoïdal de LeVeque (1996)
+Sur $[0,1]^3$, la sphère initiale de centre $(0{,}35, 0{,}35, 0{,}35)$ et rayon $R=0{,}15$ est étirée en nappe tridimensionnelle mince jusqu'à $t = T/2$ puis ramenée exactement à sa position initiale à $t = T$ sous le champ exactement solénoïdal ($\nabla\cdot\mathbf{u} \equiv 0$) :
+$$u = 2\sin^2(\pi x)\sin(2\pi y)\sin(2\pi z)\cos\left(\frac{\pi t}{T}\right), \quad v = -\sin(2\pi x)\sin^2(\pi y)\sin(2\pi z)\cos\left(\frac{\pi t}{T}\right), \quad w = -\sin(2\pi x)\sin(2\pi y)\sin^2(\pi z)\cos\left(\frac{\pi t}{T}\right)$$
+
+### 3. Fichier JSON prêt à lancer (`tuto6_leveque_vof3d.json`)
+```json
+{
+  "case_name": "tuto6_leveque_vof3d",
+  "mode": "VORTEX_ADVECTION",
+  "mesh": { "nx": 32, "ny": 32, "nz": 32, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_two_phase": true,
+    "fluid1": { "rho": 1.0, "mu": 1e-3, "eos": "INCOMPRESSIBLE" },
+    "fluid2": { "rho": 1.0, "mu": 1e-3, "eos": "INCOMPRESSIBLE" }
+  },
+  "vof": {
+    "reconstruction_method": "PLIC",
+    "advection_method": "WEYMOUTH_YUE"
+  },
+  "initial_condition": {
+    "type": "LEVEQUE_VORTEX",
+    "xc": 0.35, "yc": 0.35, "zc": 0.35, "r0": 0.15
+  },
+  "time": { "dt": 0.015, "t_final": 1.20, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET" }, "right": { "type": "DIRICHLET" },
+    "bottom": { "type": "DIRICHLET" }, "top":   { "type": "DIRICHLET" },
+    "back":   { "type": "DIRICHLET" }, "front": { "type": "DIRICHLET" }
+  },
+  "output": { "directory": "output/tuto6_leveque", "vtk_interval": 20, "log_interval": 20, "write_csv_history": true }
+}
+```
+*(Pour la sphère entaillée de Zalesak en rotation rigide 3D, remplacez `"type": "LEVEQUE_VORTEX"` par `"type": "ZALESAK_SPHERE"` avec `xc=0.5, yc=0.72, zc=0.5, r0=0.15`.)*
+
+### 4. Exécution et résultats mesurés (`R07`, $24^3$, `np=4`)
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto6_leveque_vof3d.json
+```
+- **Conservation de volume** : $|\Delta V|/V_0 = \mathbf{4{,}36\times 10^{-16}}$ (précision machine IEEE 754).
+- **Erreur géométrique $L_1$ aller-retour** ($24^3$) : $E_{L_1}^{\text{rel}} = 0{,}0936$ ; bornitude stricte $[0{,}00000,\; 1{,}00000]$.
+- **Parité MPI (`np=1` vs `np=4`)** : écart maximal sur tout le champ 3D $C$ égal à **`0.00e+00`** (bit-à-bit exact).
+- **ParaView** : charger `output/tuto6_leveque/tuto6_leveque_vof3d_*.pvtr` → filtre *Contour* sur `PhaseIndicator = 0.5` pour animer l'étirement et le retour de la sphère 3D.
+
+---
+
+## Tutoriel 7 (T7) — Gouttelette Statique 3D : Équilibre de Laplace (CSF + Height-Function)
+
+### 1. Objectif pédagogique
+Tester le couplage complet **Navier-Stokes 3D Monolithique + Tension superficielle CSF équilibrée + Height-Function 3D** sur une goutte sphérique statique de rayon $R = 0{,}25$ et tension superficielle $\sigma = 1{,}0$, dont le saut de pression théorique de Young-Laplace vaut :
+$$\Delta p_{\text{ex}} = p_{\text{in}} - p_{\text{out}} = \frac{2\sigma}{R} = 8{,}000\,\text{Pa}$$
+
+### 2. Fichier JSON prêt à lancer (`tuto7_laplace_droplet.json`)
+```json
+{
+  "case_name": "tuto7_laplace_droplet",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 24, "ny": 24, "nz": 24, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_two_phase": true,
+    "enable_surface_tension": true,
+    "enable_convection": false,
+    "enable_diffusion_smoothing": true,
+    "diffusion_smoothing_steps": 2,
+    "sigma": 1.0,
+    "fluid1": { "rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE" },
+    "fluid2": { "rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE" }
+  },
+  "vof": { "reconstruction_method": "PLIC", "advection_method": "WEYMOUTH_YUE" },
+  "initial_condition": { "type": "DROPLET", "xc": 0.5, "yc": 0.5, "zc": 0.5, "r0": 0.25 },
+  "time": { "dt": 0.002, "t_final": 0.010, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET" }, "right": { "type": "DIRICHLET" },
+    "bottom": { "type": "DIRICHLET" }, "top":   { "type": "DIRICHLET" },
+    "back":   { "type": "DIRICHLET" }, "front": { "type": "DIRICHLET" }
+  },
+  "solver": {
+    "type": "MONOLITHIC",
+    "linear_solver": "BICGSTAB",
+    "precond_type": "BT_SBP_GMG",
+    "tol": 1e-9, "max_iter": 200,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto7_laplace", "vtk_interval": 5, "log_interval": 5, "write_csv_history": true }
+}
+```
+
+### 3. Exécution et résultats mesurés (`R08`, $24^3$, `np=4`)
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto7_laplace_droplet.json
+```
+- **Saut de pression mesuré** : $\Delta p = \mathbf{8{,}1069\,\text{Pa}}$ vs exact $8{,}000\,\text{Pa}$ (**écart 1,34 %** sur grille $24^3$).
+- **Courants parasites** : $u_{\text{par}} = 2{,}29\times 10^{-2}$, divergence $\max|\nabla\cdot\mathbf{u}| = 2{,}07\times 10^{-8}$.
+- **ParaView** : filtre *Plot Over Line* de $(0, 0{,}5, 0{,}5)$ à $(1, 0{,}5, 0{,}5)$ sur `Pressure` pour observer le profil créneau net de Young-Laplace.
+
+---
+
+# SEMAINES 2 (J3–J4) à 4 — Sections Réservées (Mises à Jour Pas à Pas)
+
+- **Semaine 2 J3–J4 (T8)** : Marqueurs CVI-RK2 3D, courbure parabolique locale 3D, rupture de barrage 3D (*Dam-Break*) et bulle ascendante 3D.
 - **Semaine 3 (T9–T12)** : seront renseignés dès l'implémentation de `module_scalar_vsm_3d.f90`, `module_turbulence_3d.f90`, `module_biofilm_3d.f90` et du couplage *All-Mach* C-AAL / NASG 3D.
 - **Semaine 4 (T13–T14)** : seront renseignés lors de la validation multiphysique finale et de la campagne de scaling HPC.

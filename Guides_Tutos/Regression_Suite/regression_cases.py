@@ -342,4 +342,104 @@ def build_regression_cases() -> List[Dict[str, Any]]:
         },
     })
 
+    # -------------------------------------------------------------------------
+    # SEMAINE 2 — R07 : Vortex cisaillé 3D de LeVeque (PLIC + Weymouth-Yue 3D)
+    #                   + Parité MPI stricte np=1 vs np=4
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R07",
+        "week": 2,
+        "group": "G2_VOF_PLIC_WY",
+        "quick": True,
+        "title": "Vortex 3D LeVeque (VOF PLIC + Weymouth-Yue 3D) & Parite MPI np=1/4",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "leveque_vortex_3d",
+        "params": {
+            "max_rel_dv": 1.0e-12,
+            "max_rel_l1": 0.15,
+            "parity_tol": 1.0e-12,
+        },
+        "config": {
+            "case_name": "R07_vof3d_leveque_wy",
+            "mode": "VORTEX_ADVECTION",
+            "mesh": {"nx": 24, "ny": 24, "nz": 24, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_two_phase": True,
+                "fluid1": {"rho": 1.0, "mu": 1.0e-3, "eos": "INCOMPRESSIBLE"},
+                "fluid2": {"rho": 1.0, "mu": 1.0e-3, "eos": "INCOMPRESSIBLE"},
+            },
+            "vof": {
+                "reconstruction_method": "PLIC",
+                "advection_method": "WEYMOUTH_YUE",
+            },
+            "initial_condition": {
+                "type": "LEVEQUE_VORTEX",
+                "xc": 0.35, "yc": 0.35, "zc": 0.35, "r0": 0.15,
+            },
+            "time": {"dt": 0.015, "t_final": 1.20, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": _base_bc_noslip(),
+            "output": {"vtk_interval": 80, "log_interval": 20, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # SEMAINE 2 — R08 : Équilibre statique de Laplace 3D (Goutte CSF + HF 3D)
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R08",
+        "week": 2,
+        "group": "G2_VOF_CSF_LAPLACE",
+        "quick": False,
+        "title": "Equilibre de Laplace 3D (Goutte R=0.25, CSF+HF 3D, MONO+BT-GMG)",
+        "np": 4,
+        "parity_np1": False,
+        "timeout_s": 120,
+        "check": "laplace_droplet_3d",
+        "params": {
+            "xc": 0.5, "yc": 0.5, "zc": 0.5,
+            "r_in": 0.14, "r_out": 0.38,
+            "dp_exact": 8.0,
+            "max_dp_rel_err": 0.05,
+            "max_u_parasitic": 0.05,
+            "max_div": 1.0e-6,
+        },
+        "config": {
+            "case_name": "R08_laplace_droplet_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 24, "ny": 24, "nz": 24, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_two_phase": True,
+                "enable_surface_tension": True,
+                "enable_convection": False,
+                "enable_diffusion_smoothing": True,
+                "diffusion_smoothing_steps": 2,
+                "sigma": 1.0,
+                "fluid1": {"rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE"},
+                "fluid2": {"rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE"},
+            },
+            "vof": {
+                "reconstruction_method": "PLIC",
+                "advection_method": "WEYMOUTH_YUE",
+            },
+            "initial_condition": {
+                "type": "DROPLET",
+                "xc": 0.5, "yc": 0.5, "zc": 0.5, "r0": 0.25,
+            },
+            "time": {"dt": 0.002, "t_final": 0.010, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": _base_bc_noslip(),
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-9,
+                "max_iter": 200,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 5, "log_interval": 5, "write_csv_history": True},
+        },
+    })
+
     return cases

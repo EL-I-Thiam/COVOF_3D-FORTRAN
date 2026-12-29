@@ -20,6 +20,8 @@ module module_simulation_3d
   use module_mpi_comm_3d
   use module_navier_stokes_3d
   use module_linear_solvers_3d
+  use module_interface_vof_3d, only: set_initial_conditions_vof_3d, advect_vof_3d, &
+                                     update_physical_properties_3d, compute_curvature_and_csf_3d
   use module_vtk_writer_3d,    only: vtk_writer_3d_t
   implicit none
   private
@@ -92,8 +94,14 @@ contains
     this%fields%mu  = cfg%mu1
 
     call update_solid_mask_3d(this%fields, this%mesh, this%config)
-    call compute_face_densities_3d(this%fields, this%mesh)
-    call compute_edge_viscosities_3d(this%fields, this%mesh)
+    if (cfg%enable_two_phase .or. trim(adjustl(cfg%mode)) == "VORTEX_ADVECTION") then
+       call set_initial_conditions_vof_3d(this%fields, this%mesh, this%config)
+       call update_physical_properties_3d(this%fields, this%mesh, this%config)
+       call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
+    else
+       call compute_face_densities_3d(this%fields, this%mesh)
+       call compute_edge_viscosities_3d(this%fields, this%mesh)
+    end if
     call apply_velocity_bc_3d(this%fields, this%mesh, this%config)
     call apply_thermal_bc_3d(this%fields, this%mesh, this%config)
     call exchange_halos_velocity_3d(this%fields, this%mesh)
@@ -116,7 +124,7 @@ contains
   real(dp) function sim3d_compute_time_step(this)
     class(simulation_3d_t), intent(in) :: this
     integer(ip) :: i, j, k, nx, ny, nz
-    real(dp)    :: u_max_loc, u_max, spd, h_min, dt_cfl
+    real(dp)    :: u_max_loc, u_max, spd, h_min, dt_cfl, dt_sig
 
     sim3d_compute_time_step = this%config%dt
     if (.not. this%config%adaptive_dt) return
@@ -135,7 +143,13 @@ contains
     h_min = min(this%mesh%dx, min(this%mesh%dy, this%mesh%dz))
     if (u_max > 1.0e-12_dp) then
        dt_cfl = this%config%cfl_max * h_min / u_max
-       sim3d_compute_time_step = min(this%config%dt, dt_cfl)
+       sim3d_compute_time_step = min(sim3d_compute_time_step, dt_cfl)
+    end if
+    if (this%config%enable_two_phase .and. this%config%enable_surface_tension .and. &
+        this%config%sigma > 0.0_dp) then
+       dt_sig = 0.5_dp * sqrt((this%config%rho1 + this%config%rho2) * (h_min ** 3) / &
+                              (2.0_dp * PI * this%config%sigma))
+       sim3d_compute_time_step = min(sim3d_compute_time_step, dt_sig)
     end if
   end function sim3d_compute_time_step
 
@@ -313,8 +327,14 @@ contains
     this%fields%p_old = this%fields%p; this%fields%T_old = this%fields%T; this%fields%rho_old = this%fields%rho
     this%fields%rho_u_old = this%fields%rho_u; this%fields%rho_v_old = this%fields%rho_v; this%fields%rho_w_old = this%fields%rho_w
 
-    call compute_face_densities_3d(this%fields, this%mesh)
-    call compute_edge_viscosities_3d(this%fields, this%mesh)
+    if (this%config%enable_two_phase) then
+       call advect_vof_3d(this%fields, this%mesh, this%config, dt)
+       call update_physical_properties_3d(this%fields, this%mesh, this%config)
+       call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
+    else
+       call compute_face_densities_3d(this%fields, this%mesh)
+       call compute_edge_viscosities_3d(this%fields, this%mesh)
+    end if
 
     if (this%config%adaptative_al .or. this%config%solver_type == SOLVER_AAL .or. &
         this%config%solver_type == SOLVER_CAAL) then
@@ -378,6 +398,125 @@ contains
   end subroutine sim3d_step_navier_stokes
 
   !=============================================================================
+  ! Mode cinématique VOF 3D : Vortex cisaillé de LeVeque (1996) & Sphère Zalesak
+  !=============================================================================
+  subroutine sim3d_set_kinematic_velocity(this, t_mid)
+    type(simulation_3d_t), intent(inout) :: this
+    real(dp),              intent(in)    :: t_mid
+
+    integer(ip) :: i, j, k, nx, ny, nz
+    real(dp)    :: x, y, z, cf, omega, t_per
+
+    nx = this%mesh%nx_local; ny = this%mesh%ny_local; nz = this%mesh%nz_local
+    t_per = max(1.0e-12_dp, this%config%t_final)
+
+    if (this%config%ic_type == IC_ZALESAK_SPHERE) then
+       omega = 2.0_dp * PI / t_per
+       do k = 1_ip, nz
+          do j = 1_ip, ny
+             y = y_center(this%mesh, j)
+             do i = 1_ip, nx + 1_ip
+                this%fields%u(i, j, k) = -omega * (y - 0.5_dp * this%config%ly)
+             end do
+          end do
+       end do
+       do k = 1_ip, nz
+          do j = 1_ip, ny + 1_ip
+             do i = 1_ip, nx
+                x = x_center(this%mesh, i)
+                this%fields%v(i, j, k) =  omega * (x - 0.5_dp * this%config%lx)
+             end do
+          end do
+       end do
+       this%fields%w = 0.0_dp
+    else
+       ! Vortex cisaillé 3D solénoïdal de LeVeque (1996) sur [0,1]^3
+       cf = cos(PI * t_mid / t_per)
+       do k = 1_ip, nz
+          z = z_center(this%mesh, k)
+          do j = 1_ip, ny
+             y = y_center(this%mesh, j)
+             do i = 1_ip, nx + 1_ip
+                x = x_face(this%mesh, i)
+                this%fields%u(i, j, k) = 2.0_dp * (sin(PI * x) ** 2) * sin(2.0_dp * PI * y) * &
+                                         sin(2.0_dp * PI * z) * cf
+             end do
+          end do
+       end do
+       do k = 1_ip, nz
+          z = z_center(this%mesh, k)
+          do j = 1_ip, ny + 1_ip
+             y = y_face(this%mesh, j)
+             do i = 1_ip, nx
+                x = x_center(this%mesh, i)
+                this%fields%v(i, j, k) = -sin(2.0_dp * PI * x) * (sin(PI * y) ** 2) * &
+                                         sin(2.0_dp * PI * z) * cf
+             end do
+          end do
+       end do
+       do k = 1_ip, nz + 1_ip
+          z = z_face(this%mesh, k)
+          do j = 1_ip, ny
+             y = y_center(this%mesh, j)
+             do i = 1_ip, nx
+                x = x_center(this%mesh, i)
+                this%fields%w(i, j, k) = -sin(2.0_dp * PI * x) * sin(2.0_dp * PI * y) * &
+                                         (sin(PI * z) ** 2) * cf
+             end do
+          end do
+       end do
+    end if
+    call exchange_halos_velocity_3d(this%fields, this%mesh)
+  end subroutine sim3d_set_kinematic_velocity
+
+  subroutine sim3d_run_vortex_advection(this)
+    type(simulation_3d_t), intent(inout) :: this
+    integer(ip) :: step
+    real(dp)    :: t, dt
+
+    if (this%config%write_csv .or. this%config%vtk_interval > 0_ip) then
+       call this%vtk_writer%init(this%mesh, this%config%output_dir, this%config%case_name, this%config%vtk_binary)
+    end if
+    if (this%config%vtk_interval > 0_ip) then
+       call this%vtk_writer%write_step(this%mesh, this%fields, 0_ip, 0.0_dp)
+    end if
+    if (this%config%write_csv) then
+       call this%vtk_writer%write_diagnostics(this%mesh, this%fields, 0_ip, 0.0_dp, this%config%dt)
+    end if
+
+    t    = 0.0_dp
+    step = 0_ip
+    do while (t < this%config%t_final - 1.0e-12_dp)
+       dt = this%config%dt
+       if (t + dt > this%config%t_final) dt = this%config%t_final - t
+       call sim3d_set_kinematic_velocity(this, t + 0.5_dp * dt)
+       call advect_vof_3d(this%fields, this%mesh, this%config, dt)
+       step = step + 1_ip
+       t    = t + dt
+
+       if (this%config%vtk_interval > 0_ip) then
+          if (mod(step, this%config%vtk_interval) == 0_ip) then
+             call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+          end if
+       end if
+       if (this%config%write_csv) then
+          call this%vtk_writer%write_diagnostics(this%mesh, this%fields, step, t, dt)
+       end if
+       if (this%mesh%rank == 0_ip .and. this%config%log_interval > 0_ip) then
+          if (mod(step, this%config%log_interval) == 0_ip) then
+             write(output_unit, '(A,I6,A,ES12.4)') "Vortex3D Step=", step, " t=", t
+          end if
+       end if
+    end do
+
+    if (this%config%vtk_interval > 0_ip .and. step > 0_ip) then
+       if (mod(step, this%config%vtk_interval) /= 0_ip) then
+          call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+       end if
+    end if
+  end subroutine sim3d_run_vortex_advection
+
+  !=============================================================================
   ! Boucle temporelle principale COVOF-3D
   !=============================================================================
   subroutine sim3d_run(this)
@@ -387,6 +526,11 @@ contains
     real(dp)    :: t, dt, max_div, diff_u, diff_loc
 
     if (.not. this%is_init) return
+
+    if (trim(adjustl(this%config%mode)) == "VORTEX_ADVECTION") then
+       call sim3d_run_vortex_advection(this)
+       return
+    end if
 
     if (this%config%write_csv .or. this%config%vtk_interval > 0_ip) then
        call this%vtk_writer%init(this%mesh, this%config%output_dir, this%config%case_name, this%config%vtk_binary)

@@ -55,5 +55,29 @@
     "max_div": 5.5211830018e-06,
     "mean_nusselt": 0.0,
     "u_min_centerline": -0.14367658719618645
+  },
+  "R07": {
+    "steps": 80.0,
+    "time": 1.2,
+    "kinetic_energy": 0.27954497203,
+    "max_u": 1.9515406585,
+    "max_div": 0.0,
+    "mean_nusselt": 0.0,
+    "rel_dv": 4.3550805910534634e-16,
+    "rel_l1_vof": 0.0935997517242874,
+    "c_min": 0.0,
+    "c_max": 1.0,
+    "parity_max_diff": 0.0
+  },
+  "R08": {
+    "steps": 5.0,
+    "time": 0.01,
+    "kinetic_energy": 2.4141333088e-06,
+    "max_u": 0.022858611387,
+    "max_div": 2.0651930208e-08,
+    "mean_nusselt": 0.0,
+    "laplace_dp": 8.106948374332546,
+    "laplace_rel_err": 0.013368546791568292,
+    "u_parasitic": 0.022858611387415368
   }
 }

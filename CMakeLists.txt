@@ -43,6 +43,8 @@ set(COVOF3D_CORE_SOURCES
     src/module_multigrid_3d.f90
     src/module_navier_stokes_3d.f90
     src/module_linear_solvers_3d.f90
+    src/module_interface_reconstruction_3d.f90
+    src/module_interface_vof_3d.f90
     src/module_simulation_3d.f90
 )
 
@@ -151,4 +153,14 @@ if(COVOF3D_ENABLE_TESTS)
         NAME s1_j5_solver_confrontation_quick_np8
         COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} 8 $<TARGET_FILE:bench_j5_solvers_3d> --quick
     )
+
+    add_executable(test_vof_plic_3d tests/test_vof_plic_3d.f90)
+    target_compile_options(test_vof_plic_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_vof_plic_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 8)
+        add_test(
+            NAME s2_j12_vof_plic_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_vof_plic_3d>
+        )
+    endforeach()
 endif()

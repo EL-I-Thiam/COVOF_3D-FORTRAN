@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-12-29 01:31 UTC",
-  "passed": 6,
-  "total": 6,
+  "timestamp": "2026-12-29 15:45 UTC",
+  "passed": 8,
+  "total": 8,
   "results": [
     {
       "id": "R01",
@@ -9,7 +9,7 @@
       "group": "G1_NS_MONO",
       "title": "Poiseuille plan 3D (MONOLITHIC + BiCGSTAB + BT-GMG + GEAR)",
       "np": 4,
-      "elapsed_s": 0.408,
+      "elapsed_s": 0.433,
       "passed": true,
       "metrics": {
         "steps": 30.0,
@@ -28,7 +28,7 @@
       "group": "G1_NS_PROJ",
       "title": "Poiseuille conduit carre 3D (STD_PROJ + BiCGSTAB2 + GMG + EULER)",
       "np": 4,
-      "elapsed_s": 0.313,
+      "elapsed_s": 0.461,
       "passed": true,
       "metrics": {
         "steps": 27.0,
@@ -47,7 +47,7 @@
       "group": "G1_NS_MPI_PARITY",
       "title": "Cavite 3D Re=100 (MONOLITHIC + GMRES + BT-GMG) & Parite MPI np=1/4",
       "np": 4,
-      "elapsed_s": 1.733,
+      "elapsed_s": 1.849,
       "passed": true,
       "metrics": {
         "steps": 15.0,
@@ -67,7 +67,7 @@
       "group": "G1_THERMAL",
       "title": "Cavite thermique 3D Ra=1e4 Pr=0.71 (Boussinesq, Nu ref Tric00=2.054)",
       "np": 4,
-      "elapsed_s": 1.218,
+      "elapsed_s": 1.225,
       "passed": true,
       "metrics": {
         "steps": 30.0,
@@ -86,7 +86,7 @@
       "group": "G1_BRINKMAN",
       "title": "Sphere Darcy-Brinkman 3D Re=20 (OBS_SPHERE K=1e-6, MONO+BT-GMG)",
       "np": 4,
-      "elapsed_s": 1.031,
+      "elapsed_s": 0.952,
       "passed": true,
       "metrics": {
         "steps": 15.0,
@@ -107,7 +107,7 @@
       "group": "G1_SOLVERS_ALT",
       "title": "Couplage Lagrangien Augmente (AL + BiCGSTAB2 + RB_SSOR + CENTERED)",
       "np": 4,
-      "elapsed_s": 1.255,
+      "elapsed_s": 1.163,
       "passed": true,
       "metrics": {
         "steps": 10.0,
@@ -117,6 +117,50 @@
         "max_div": 5.5211830018e-06,
         "mean_nusselt": 0.0,
         "u_min_centerline": -0.14367658719618645
+      },
+      "reasons": []
+    },
+    {
+      "id": "R07",
+      "week": 2,
+      "group": "G2_VOF_PLIC_WY",
+      "title": "Vortex 3D LeVeque (VOF PLIC + Weymouth-Yue 3D) & Parite MPI np=1/4",
+      "np": 4,
+      "elapsed_s": 0.488,
+      "passed": true,
+      "metrics": {
+        "steps": 80.0,
+        "time": 1.2,
+        "kinetic_energy": 0.27954497203,
+        "max_u": 1.9515406585,
+        "max_div": 0.0,
+        "mean_nusselt": 0.0,
+        "rel_dv": 4.3550805910534634e-16,
+        "rel_l1_vof": 0.0935997517242874,
+        "c_min": 0.0,
+        "c_max": 1.0,
+        "parity_max_diff": 0.0
+      },
+      "reasons": []
+    },
+    {
+      "id": "R08",
+      "week": 2,
+      "group": "G2_VOF_CSF_LAPLACE",
+      "title": "Equilibre de Laplace 3D (Goutte R=0.25, CSF+HF 3D, MONO+BT-GMG)",
+      "np": 4,
+      "elapsed_s": 0.283,
+      "passed": true,
+      "metrics": {
+        "steps": 5.0,
+        "time": 0.01,
+        "kinetic_energy": 2.4141333088e-06,
+        "max_u": 0.022858611387,
+        "max_div": 2.0651930208e-08,
+        "mean_nusselt": 0.0,
+        "laplace_dp": 8.106948374332546,
+        "laplace_rel_err": 0.013368546791568292,
+        "u_parasitic": 0.022858611387415368
       },
       "reasons": []
     }

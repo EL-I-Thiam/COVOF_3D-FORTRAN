@@ -44,6 +44,6 @@ cd Guides_Tutos/Regression_Suite
 | Semaine | Groupe | Cas actifs / prévus | Méthodes couvertes |
 |---|---|---|---|
 | **S1** ✅ | `G1` — Socle MPI 3D, GMG, NS & Thermique | `R01` à `R06` (**6 cas actifs**) | `MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`, `BiCGSTAB`, `BiCGSTAB2`, `GMRES`, `BT_SBP_GMG`, `RB_SSOR`, `GEAR`/`EULER`, Poiseuille plan & conduit carré 3D, Cavité $Re=100$ (parité `np=1` vs `np=4`), Boussinesq $Ra=10^4$ (`mean_nusselt`), Brinkman `SPHERE` $K=10^{-6}$, VTK binaire `.pvtr`/`.vtr`. |
-| **S2** 🚧 | `G2` — Diphasique VOF 3D PLIC & CVI 3D | `R07` à `R10` *(à activer S2)* | PLIC analytique 3D, Weymouth-Yue 3D, SVOF Helmholtz 3D, Marqueurs CVI-RK2 3D, Sphère de Zalesak, Vortex LeVeque 3D, Laplace 3D, Dam-Break 3D. |
+| **S2** 🚧 *(J1–J2 ✅)* | `G2` — Diphasique VOF 3D PLIC & CVI 3D | `R07` à `R08` (**2 cas actifs**), `R09`–`R10` *(CVI 3D à activer J3–J4)* | PLIC analytique 3D (Scardovelli & Zaleski 2000), `ELVIRA-3D`/`LVIRA-3D`, Weymouth-Yue 3D (vortex LeVeque 3D + parité MPI `np=1` vs `np=4`), sVOF Helmholtz, CSF + Height-Function 3D (équilibre de Laplace `R08`). |
 | **S3** 🚧 | `G3` — VSM-CVI 3D, LES, Biofilm & All-Mach | `R11` à `R14` *(à activer S3)* | VSM-CVI 3D, sédiments Rouse 3D, LES WALE/Smagorinsky/Vreman 3D, Biofilm EPS 3D (von Mises), Compressible *All-Mach* C-AAL / NASG 3D. |
 | **S4** 🚧 | `G4` — Validation industrielle & Scaling HPC | `R15` à `R16` *(à activer S4)* | Cas multiphysique couplé 3D complet + contrôle de scaling fort/faible. |
