@@ -10,8 +10,8 @@
 
 - **Semaine 1 ✅ (Socle MPI 3D, GMG 3D, Navier-Stokes 3D, Thermique & Brinkman)** : `17/17` tests CTest S1 + `R01..R06` + validation physique & benchmark $64^3$ ($>1{,}05\text{M}$ DDLs).
 - **Semaine 2 ✅ (VOF 3D PLIC analytique + Weymouth-Yue 3D + CSF + Marqueurs CVI 3D)** : `21/21` tests CTest Debug + `10/10` cas de régression (`R01..R10`) incluant LeVeque 3D (`|dV|/V0=4.36e-16`, parité MPI `0.00e+00`), Laplace CVI 3D (`u_par=4.02e-04`, réduction **57×**) et Dam-Break 3D eau/air 833:1 (`|dV|/V0=1.32e-10`).
-- **Semaine 3 ✅ (VSM-CVI 3D, Sédiments, LES 3D & Biofilm actif B0–B4)** : `25/25` tests CTest Debug + `14/14` cas de régression (`R01..R14` en `12,05 s`) incluant Rotation scalaire VSM-CVI 3D $Pe=10^6$ (`R11`, **7,2×** plus précis que TVD), Sédiments Rouse + Krone-Partheniades (`R12`, conservation `1.23e-13`), LES 3D `WALE`/`VREMAN` à annulation laminaire exacte `0.00e+00` (`R13`) et Biofilm B0–B4 Thiele (`0,07 %`), FCT 3D, Herschel-Bulkley & sloughing von Mises 3D (`R14`).
-- **Semaine 4 🚧** : Compressible *All-Mach* 3D (C-AAL / NASG), validation multiphysique industrielle, profilage et scaling HPC (`v1.0.0-alpha`).
+- **Semaine 3 ✅ (VSM-CVI 3D, Sédiments, LES 3D, Biofilm actif B0–B4 & Conformité El Ouafa FC/BT Incompressible/Compressible)** : `27/27` tests CTest Debug + `16/16` cas de régression (`R01..R16` en `~14 s`) incluant Rotation scalaire VSM-CVI 3D $Pe=10^6$ (`R11`, **7,2×** plus précis que TVD), Sédiments Rouse + Krone-Partheniades (`R12`, conservation `1.23e-13`), LES 3D `WALE`/`VREMAN` à annulation laminaire exacte `0.00e+00` (`R13`), Biofilm B0–B4 Thiele (`0,07 %`), FCT 3D, Herschel-Bulkley & sloughing von Mises 3D (`R14`), **El Ouafa Incompressible `BT_PCD_GMG` BGS 4-GMG + AB2** (`R15`, parité MPI `0.00e+00`) et **El Ouafa Compressible *All-Mach* Tube de Sod 3D `SSP-RK3 + Énergie totale`** (`R16`, $|\Delta M|/M_0 = 0.00$, parité MPI `7.77e-16`).
+- **Semaine 4 🚧** : Validation multiphysique industrielle (diphasique compressible NASG 3D, couplages complets), profilage et scaling HPC (`v1.0.0-alpha`).
 
 ## Documentation, Guides & Suite de Régression (`Guides_Tutos/` & `docs/`)
 
@@ -22,16 +22,17 @@
 - **Feuille de Route 4 Semaines** : [`docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md`](docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md)
 - **Rapport de Validation & Benchmarks S1-J5** : [`docs/RAPPORT_VALIDATION_J5_SEMAINE1.md`](docs/RAPPORT_VALIDATION_J5_SEMAINE1.md)
 - **Audit de Conformité Méthodologique S1–S2** : [`docs/AUDIT_CONFORMITE_S1_S2.md`](docs/AUDIT_CONFORMITE_S1_S2.md)
+- **Conformité Monolithique `FC` & Préconditionneur `BT` (Incompressible vs Compressible, El Ouafa *et al.*)** : [`docs/CONFORMITE_EL_OUAFA_FC_BT.md`](docs/CONFORMITE_EL_OUAFA_FC_BT.md)
 
 ## Compilation, CTest & Suite de Régression
 
 ```bash
-# 1. Compilation Debug stricte + porte qualité unitaire CTest (25/25)
+# 1. Compilation Debug stricte + porte qualité unitaire CTest (27/27)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_Fortran_FLAGS="-Werror"
 cmake --build build -j4
 ctest --test-dir build --output-on-failure
 
-# 2. Suite de régression end-to-end en Release (compile bin/covof3d_fortran et vérifie R01..R14)
+# 2. Suite de régression end-to-end en Release (compile bin/covof3d_fortran et vérifie R01..R16)
 cd Guides_Tutos/Regression_Suite
 ./run_regression.sh --build --mode full
 ```

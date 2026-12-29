@@ -590,6 +590,84 @@ Coupler en 3D l'hydrodynamique, le transport réactif de substrat $\Phi$ et la m
 
 ---
 
+## Tutoriel 12 (T12) — Conformité El Ouafa *et al.* : Monolithique Incompressible (`BT_PCD_GMG`) & Compressible *All-Mach* (Tube de Sod 3D)
+
+### 1. Objectif pédagogique
+Mettre en œuvre les deux formulations de référence d'El Ouafa *et al.* dans COVOF-3D en distinguant clairement leur configuration JSON et leur comportement numérique :
+1. **Cas Incompressible (`R15`, *Computers & Fluids* 2023)** : solveur monolithique avec linéarisation **Adams-Bashforth** (`ADAMS_BASHFORTH`), préconditionneur bloc-triangulaire **PCD 4-GMG** (`BT_PCD_GMG`) et remontée **Block Gauss-Seidel** ($F_{vw}, F_{uw}, F_{uv}$).
+2. **Cas Compressible *All-Mach* (`R16`, *Fluids* 2024 §4.1)** : tube de choc de **Sod 3D** avec advection inertielle conservative **SSP-RK3 TVD** sur $(\rho, \rho\mathbf{v}, \rho e)$, système couplé pression-vitesse Éq. 12a–12b préconditionné par Schur compressible `BT_SBP_GMG`, et bilan d'énergie totale conservatif Éq. 13.
+
+### 2. Fichier JSON Incompressible `BT_PCD_GMG` (`tuto12a_elouafa_incomp_pcd.json`, `R15`)
+```json
+{
+  "case_name": "tuto12a_elouafa_incomp_pcd",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "compressible": false,
+    "enable_convection": true,
+    "convective_scheme": "UPWIND",
+    "convective_linearization": "ADAMS_BASHFORTH",
+    "fluid1": { "rho": 1.0, "mu": 0.01, "eos": "INCOMPRESSIBLE" }
+  },
+  "time": { "dt": 0.05, "t_final": 1.0, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET" }, "right": { "type": "DIRICHLET" },
+    "bottom": { "type": "DIRICHLET" }, "top":   { "type": "DIRICHLET", "u": 1.0 },
+    "back":   { "type": "DIRICHLET" }, "front": { "type": "DIRICHLET" }
+  },
+  "solver": {
+    "type": "MONOLITHIC",
+    "linear_solver": "GMRES",
+    "precond_type": "BT_PCD_GMG",
+    "tol": 1e-8, "max_iter": 150,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto12a_pcd", "vtk_interval": 20, "log_interval": 5, "write_csv_history": true }
+}
+```
+
+### 3. Fichier JSON Compressible *All-Mach* Tube de Sod 3D (`tuto12b_elouafa_sod_3d.json`, `R16`)
+```json
+{
+  "case_name": "tuto12b_elouafa_sod_3d",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 64, "ny": 4, "nz": 4, "lx": 1.0, "ly": 0.1, "lz": 0.1 },
+  "physics": {
+    "compressible": true,
+    "enable_ssp_rk3_momentum": true,
+    "enable_convection": true,
+    "fluid1": { "eos": "IDEAL_GAS", "rho": 1.0, "mu": 0.0, "gamma": 1.4, "r_gas": 1.0, "Cp": 3.5, "k_thermal": 0.0 }
+  },
+  "initial_condition": { "type": "SOD_SHOCK", "xc": 0.5 },
+  "time": { "dt": 0.002, "t_final": 0.15, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "FREE_SLIP" }, "right": { "type": "FREE_SLIP" },
+    "bottom": { "type": "FREE_SLIP" }, "top":   { "type": "FREE_SLIP" },
+    "back":   { "type": "FREE_SLIP" }, "front": { "type": "FREE_SLIP" }
+  },
+  "solver": {
+    "type": "MONOLITHIC",
+    "linear_solver": "BICGSTAB",
+    "precond_type": "BT_SBP_GMG",
+    "tol": 1e-10, "max_iter": 200,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto12b_sod3d", "vtk_interval": 25, "log_interval": 25, "write_csv_history": true }
+}
+```
+
+### 4. Exécution et résultats vérifiés (`R15` & `R16`, `np=4`)
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto12a_elouafa_incomp_pcd.json
+mpirun -np 4 ./bin/covof3d_fortran tuto12b_elouafa_sod_3d.json
+```
+- **Incompressible (`R15`, `BT_PCD_GMG`)** : `u_min = -0.15163`, $\max|\nabla\cdot\mathbf{u}| = 1{,}91\times 10^{-8}$, **parité MPI `np=1` vs `np=4` exacte `0.00e+00`** en `1,22 s`.
+- **Compressible Sod 3D (`R16`, `SSP-RK3 + Énergie totale`)** : plateau post-choc $p^* = \mathbf{0{,}3069}$ (solution de Riemann exacte $0{,}3031$, écart **1,2 %**), $u^* = \mathbf{0{,}9585}$ (exact $0{,}9274$, **3,3 %**), conservation masse $|\Delta M|/M_0 = \mathbf{0{,}00\times 10^0}$, conservation énergie $|\Delta E|/E_0 = 1{,}97\times 10^{-16}$, parité MPI **`7.77e-16`** en `0,54 s`.
+- **ParaView** : charger `output/tuto12b_sod3d/*.pvtr` → *Plot Over Line* selon $X$ ($y=0{,}05, z=0{,}05$) pour observer la détente, la discontinuité de contact et l'onde de choc sur `Density`, `Pressure` et `Velocity_X`.
+
+---
+
 # SEMAINE 4 — Sections Réservées (Mises à Jour Pas à Pas)
 
-- **Semaine 4 (T12–T14)** : seront renseignés lors de l'implémentation du couplage compressible *All-Mach* C-AAL / NASG 3D, de la validation multiphysique finale et de la campagne de scaling HPC.
+- **Semaine 4 (T13–T14)** : seront renseignés lors de la validation multiphysique industrielle finale (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM) et de la campagne de scaling HPC.

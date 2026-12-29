@@ -51,6 +51,7 @@ module module_constants
   integer(ip), parameter, public :: PRECOND_CUSTOM           = 5_ip
   integer(ip), parameter, public :: PRECOND_RB_SSOR          = 6_ip
   integer(ip), parameter, public :: PRECOND_BT_SBP_GMG       = 7_ip
+  integer(ip), parameter, public :: PRECOND_BT_PCD_GMG       = 8_ip
 
   ! --- 7. Schémas de Discrétisation Spatiale des Termes Convectifs ---
   integer(ip), parameter, public :: CONV_UPWIND       = 1_ip
@@ -77,6 +78,8 @@ module module_constants
   integer(ip), parameter, public :: IC_CYLINDER        = 11_ip
   integer(ip), parameter, public :: IC_ZALESAK_SPHERE  = 12_ip
   integer(ip), parameter, public :: IC_LEVEQUE_VORTEX  = 13_ip
+  integer(ip), parameter, public :: IC_SOD_SHOCK       = 14_ip
+  integer(ip), parameter, public :: IC_CAVITY_COMP     = 15_ip
 
   ! --- 10. Formes Géométriques d'Obstacles Immergés 3D (Brinkman) ---
   integer(ip), parameter, public :: OBS_NONE       = 0_ip

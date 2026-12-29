@@ -756,6 +756,10 @@ contains
        cfg%ic_type = IC_ZALESAK_SPHERE
     case ("LEVEQUE_VORTEX")
        cfg%ic_type = IC_LEVEQUE_VORTEX
+    case ("SOD_SHOCK", "SOD")
+       cfg%ic_type = IC_SOD_SHOCK
+    case ("CAVITY_COMPRESSION", "CAVITY_COMP")
+       cfg%ic_type = IC_CAVITY_COMP
     case default
        cfg%ic_type = IC_UNIFORM
     end select
@@ -829,6 +833,8 @@ contains
        cfg%precond_type = PRECOND_BLOCK_TRIANGULAR
     case ("BT_SBP_GMG", "GMG")
        cfg%precond_type = PRECOND_BT_SBP_GMG
+    case ("BT_PCD_GMG", "BT_PCD", "PCD")
+       cfg%precond_type = PRECOND_BT_PCD_GMG
     case ("CUSTOM")
        cfg%precond_type = PRECOND_CUSTOM
     case default
@@ -847,7 +853,8 @@ contains
     call json_get_real(buf, "solver.source_term",      cfg%source_term,      1.0_dp)
 
     ! Multigrille GMG 3D
-    call json_get_bool(buf, "solver.multigrid.enabled",       cfg%multigrid%enabled,       (cfg%precond_type == PRECOND_BT_SBP_GMG))
+    call json_get_bool(buf, "solver.multigrid.enabled", cfg%multigrid%enabled, &
+                       (cfg%precond_type == PRECOND_BT_SBP_GMG .or. cfg%precond_type == PRECOND_BT_PCD_GMG))
     call json_get_int(buf,  "solver.multigrid.max_levels",    cfg%multigrid%max_levels,    6_ip)
     call json_get_int(buf,  "solver.multigrid.nu_pre",        cfg%multigrid%nu_pre,        2_ip)
     call json_get_int(buf,  "solver.multigrid.nu_post",       cfg%multigrid%nu_post,       2_ip)

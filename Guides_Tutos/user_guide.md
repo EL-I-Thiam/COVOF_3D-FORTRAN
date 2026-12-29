@@ -1,6 +1,6 @@
 # Guide d'Utilisation — COVOF-3D (Fortran 2018 / MPI-3)
 
-> **Version documentaire** : État **Fin de Semaine 3 (S3-J5 : VSM-CVI 3D, Sédiments, LES 3D, Biofilm B0–B4)** — mis à jour incrémentalement chaque semaine au fil de l'avancement du codage (Semaines 1 → 4).  
+> **Version documentaire** : État **Fin de Semaine 3 + Conformité El Ouafa FC/BT (Incompressible & Compressible *All-Mach*)** — mis à jour incrémentalement au fil de l'avancement du codage (Semaines 1 → 4).  
 > **Standard** : ISO Fortran 2018 pur (`-std=f2018 -Werror`), parallélisme distribué MPI-3 (`use mpi_f08`), zéro dépendance externe.
 
 ---
@@ -15,8 +15,8 @@
 |---|---|---:|---|
 | **Semaine 1** | Socle MPI 3D, EOS, JSON, Halos 3-passes & 6-faces, VTK binaire `.pvtr`/`.vtr`, Multigrille Géométrique 3D (GMG), Navier-Stokes 3D (`MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`), Boussinesq thermique, Darcy-Brinkman 3D (`BOX`, `SPHERE`, `CYLINDER_X/Y/Z`, `SINUS_3D`, `ELLIPSOID`) | ✅ **Opérationnel & validé** | `bin/covof3d_fortran` (`17/17` CTest S1 + `R01..R06`) |
 | **Semaine 2** | Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), `SLIC`/`PLIC`/`ELVIRA-3D`/`LVIRA-3D`, advection `WEYMOUTH_YUE` / `CIAM` / `VOF_TVD` 3D, `sVOF` Helmholtz, tension superficielle CSF équilibrée + Height-Function 3D, **Marqueurs CVI 3D $H(\mathrm{div})$-conformes + RK2-Heun + courbure parabolique $6\times 6$ + VTK PolyData** | ✅ **Opérationnel & validé** | `module_interface_reconstruction_3d`, `module_markers_3d`, `module_interface_vof_3d` (`21/21` CTest + `R07..R10`) |
-| **Semaine 3** | Transport scalaire hybride **VSM-CVI 3D** ($H(\mathrm{div})$-conforme, FLIP, `SUBOCTANT_2X2X2`, `EULERIAN_TVD`), sédiments 3D (Richardson-Zaki, Krieger-Dougherty, Krone-Partheniades sur lit 2D), **LES 3D** (`WALE`, `VREMAN`, `SMAGORINSKY` + Van Driest + Nikuradse), **Biofilm poreux actif 3D** Paliers B0–B4 (Kozeny-Carman, Monod/Thiele, FCT 3D, Herschel-Bulkley/Carreau-Yasuda, sloughing von Mises 3D) | ✅ **Opérationnel & validé** | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d` (`25/25` CTest + `R11..R14`) |
-| **Semaine 4** | Compressible *All-Mach* 3D (C-AAL / NASG), validation industrielle multiphysique complète, profilage HPC, scaling fort/faible multi-nœuds, release `v1.0.0-alpha` | 🚧 *Prévu S4* | Campagne V&V finale |
+| **Semaine 3** | Transport scalaire hybride **VSM-CVI 3D** ($H(\mathrm{div})$-conforme, FLIP, `SUBOCTANT_2X2X2`, `EULERIAN_TVD`), sédiments 3D (Richardson-Zaki, Krieger-Dougherty, Krone-Partheniades sur lit 2D), **LES 3D** (`WALE`, `VREMAN`, `SMAGORINSKY` + Van Driest + Nikuradse), **Biofilm poreux actif 3D** Paliers B0–B4 (Kozeny-Carman, Monod/Thiele, FCT 3D, Herschel-Bulkley/Carreau-Yasuda, sloughing von Mises 3D), **Conformité El Ouafa FC/BT** : préconditionneur `BT_PCD_GMG` (BGS 4-GMG + PCD Éq. 20–21, *C&F* 2023), linéarisations `ADAMS_BASHFORTH`/`NEWTON`, et noyau **Compressible *All-Mach* 3D** (SSP-RK3 + énergie totale + $-\frac{2}{3}\mu\nabla\cdot\mathbf{v}$, *Fluids* 2024) | ✅ **Opérationnel & validé** | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d`, `module_compressible_3d` (`27/27` CTest + `R11..R16`) |
+| **Semaine 4** | Validation industrielle multiphysique complète (diphasique compressible NASG 3D, couplage VOF+LES+Biofilm+VSM), profilage HPC, scaling fort/faible multi-nœuds, release `v1.0.0-alpha` | 🚧 *Prévu S4* | Campagne V&V finale |
 
 ---
 
@@ -147,7 +147,8 @@ Tableau JSON d'objets géométriques pénalisés par $-\frac{\mu}{K}\mathbf{u}$ 
 | Cas d'usage | `solver.type` | `linear_solver` | `precond_type` | Performance observée ($64^3$, `np=4`) |
 |---|---|---|---|---|
 | **Monophasique / Thermique rapide** | `"STANDARD_PROJECTION"` | `"BICGSTAB2"` | `"BT_SBP_GMG"` | **600 ms/pas** ($\max|\nabla\cdot\mathbf{u}| \sim 10^{-7}$) |
-| **Monolithique couplé / Obstacles Brinkman** | `"MONOLITHIC"` | `"BICGSTAB"` (ou `"GMRES"`) | `"BT_SBP_GMG"` | **1167 ms/pas** (**2,94×** plus rapide que `BT-RB`) |
+| **Monolithique incompressible (El Ouafa *C&F* 2023)** | `"MONOLITHIC"` | `"GMRES"` ou `"BICGSTAB"` | `"BT_PCD_GMG"` | BGS 4-GMG + Schur PCD Éq. 20–21 (`3,2 it/pas`, parité MPI `0.00e+00`) |
+| **Monolithique Brinkman / forts contrastes / Compressible** | `"MONOLITHIC"` | `"BICGSTAB"` (ou `"GMRES"`) | `"BT_SBP_GMG"` | BGS 4-GMG + Schur diagonal ($\rho_1/\rho_2=10^4$, $\chi_T/\Delta t$ compressible) |
 | **Systèmes raides / futurs sauts VOF (S2+)** | `"MONOLITHIC"` | `"BICGSTAB2"` ou `"GMRES"` | `"BT_SBP_GMG"` | Stabilité accrue (MR(2) / Arnoldi) |
 | **Lagrangien augmenté classique** | `"AUGMENTED_LAGRANGIAN"` | `"BICGSTAB2"` | `"RB_SSOR"` | Utile sur petites grilles ou tests de comparaison |
 
@@ -294,7 +295,43 @@ Tableau JSON d'objets géométriques pénalisés par $-\frac{\mu}{K}\mathbf{u}$ 
 - **Rhéologie EPS (`rheology_model`)** : `"NONE"`, `"HERSCHEL_BULKLEY"` (régularisation Papanastasiou), `"CARREAU_YASUDA"`.
 - **Décrochement mécanique** : critère de contrainte équivalente de **von Mises 3D complet** ($\sigma_{\mathrm{vM}} > \sigma_{\mathrm{vM,crit}}$) avec transfert optionnel vers `Scalar_S` (`couple_detachment_to_sediment`).
 
-### 3.10 Sorties (`output`)
+### 3.10 Régime Compressible *All-Mach* 3D (El Ouafa *et al.*, *Fluids* 2024)
+
+Pour activer la formulation compressible tous nombres de Mach (*One-Fluid* + SSP-RK3 inertiel + bilan d'énergie totale + contrainte visqueuse complète $-\frac{2}{3}\mu(\nabla\cdot\mathbf{v})\mathbf{I}$), basculez `physics.compressible = true` et choisissez une loi d'état compressible (`IDEAL_GAS`, `NASG` ou `LINEAR`) :
+
+```json
+"physics": {
+  "compressible": true,
+  "enable_ssp_rk3_momentum": true,
+  "enable_convection": true,
+  "fluid1": {
+    "eos": "IDEAL_GAS", "rho": 1.0, "mu": 0.0,
+    "gamma": 1.4, "r_gas": 1.0, "Cp": 3.5, "k_thermal": 0.0
+  }
+},
+"initial_condition": {
+  "type": "SOD_SHOCK",
+  "xc": 0.5
+},
+"solver": {
+  "type": "MONOLITHIC",
+  "linear_solver": "BICGSTAB",
+  "precond_type": "BT_SBP_GMG",
+  "tol": 1e-10, "max_iter": 200,
+  "multigrid": { "enabled": true, "max_levels": 5 }
+}
+```
+
+| Clé JSON | Valeurs / Défaut | Description |
+|---|---|---|
+| `physics.compressible` | `true` / `false` (`false`) | Active les termes compressibles : $-\frac{2}{3}\mu(\nabla\cdot\mathbf{v})\mathbf{I}$, continuité Éq. 12a ($\chi_T/\Delta t$, $\chi_T\mathbf{v}\cdot\nabla p^n$, $\beta_{\text{EOS}}$) et Schur compressible $\frac{\chi_T}{\Delta t}\Delta V I + B_u\mathrm{diag}(F_u)^{-1}B_p^T$ |
+| `physics.enable_ssp_rk3_momentum` | `true` / `false` (`false`) | `true` : schéma *All-Mach* complet d'El Ouafa (*Fluids* 2024 : SSP-RK3 TVD sur $\rho, \rho\mathbf{v}, \rho e$ + énergie totale Éq. 13). `false` : régime bas-Mach implicite avec mise à jour $\rho_{\text{EOS}}(p, T)$ |
+| `initial_condition.type` | `"SOD_SHOCK"`, `"CAVITY_COMPRESSION"` | Cas canoniques compressibles 3D (tube de Sod $p_L=1, \rho_L=1 \mid p_R=0{,}1, \rho_R=0{,}125$ ; cavité en compression isotherme) |
+| `solver.precond_type` | `"BT_PCD_GMG"` (incomp.) / `"BT_SBP_GMG"` (comp. & Brinkman) | Préconditionneurs bloc-triangulaires supérieurs 4-GMG avec remontée Block Gauss-Seidel (`BGS`) |
+
+*(Voir l'analyse complète Incompressible vs Compressible dans `docs/CONFORMITE_EL_OUAFA_FC_BT.md`.)*
+
+### 3.11 Sorties (`output`)
 
 ```json
 "output": {
@@ -328,6 +365,6 @@ Avant toute campagne de calcul, vérifiez votre installation avec la suite de r�
 
 ```bash
 cd Guides_Tutos/Regression_Suite
-./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07, R09, R11, R13)
-./run_regression.sh --mode full   # Suite complète S1+S2+S3 (14 cas end-to-end + parités MPI)
+./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07, R09, R11, R13, R15, R16)
+./run_regression.sh --mode full   # Suite complète S1+S2+S3+ElOuafa (16 cas end-to-end + parités MPI)
 ```

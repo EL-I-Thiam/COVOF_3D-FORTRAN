@@ -58,13 +58,13 @@ contains
     case (EOS_LINEAR)
        chi_T = max(0.0_dp, chi_T_param)
     case (EOS_IDEAL_GAS)
-       p_pos = max(1.0_dp, p)
+       p_pos = max(1.0e-12_dp, p)
        chi_T = 1.0_dp / p_pos
     case (EOS_NASG)
        p_tot = p
        if (present(p_inf)) p_tot = p_tot + p_inf
-       p_tot   = max(1.0_dp, p_tot)
-       rho_pos = max(1.0e-3_dp, rho)
+       p_tot   = max(1.0e-12_dp, p_tot)
+       rho_pos = max(1.0e-6_dp, rho)
        b_val   = 0.0_dp
        if (present(b_nasg)) b_val = b_nasg
        chi_T = max(0.0_dp, 1.0_dp - rho_pos * b_val) / p_tot
@@ -97,7 +97,7 @@ contains
     case (EOS_LINEAR)
        rho = rho0 * (1.0_dp + chi_T_param * (p - pref))
     case (EOS_IDEAL_GAS)
-       T_pos = max(1.0_dp, T)
+       T_pos = max(1.0e-12_dp, T)
        rho = p / (rgas * T_pos)
     case (EOS_NASG)
        pinf = 0.0_dp
@@ -142,7 +142,7 @@ contains
 
     select case (eos_type)
     case (EOS_IDEAL_GAS)
-       T_pos   = max(1.0_dp, T)
+       T_pos   = max(1.0e-12_dp, T)
        beta_th = -1.0_dp / T_pos
     case (EOS_NASG)
        gam = 1.4_dp
@@ -239,11 +239,11 @@ contains
        if (present(rho)) then
           if (rho > 1.0e-6_dp) covol = max(0.0_dp, 1.0_dp / rho - bval)
        end if
-       T = max(1.0_dp, (e_int - qval - pinf * covol) / cv_val)
+       T = max(1.0e-12_dp, (e_int - qval - pinf * covol) / cv_val)
        return
     end if
 
-    u_int = max(1.0_dp, e_int)
+    u_int = max(1.0e-12_dp, e_int)
     T = ((gam - 1.0_dp) / rgas) * u_int
   end function eos_compute_temperature
 

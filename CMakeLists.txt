@@ -46,6 +46,7 @@ set(COVOF3D_CORE_SOURCES
     src/module_interface_reconstruction_3d.f90
     src/module_markers_3d.f90
     src/module_interface_vof_3d.f90
+    src/module_compressible_3d.f90
     src/module_turbulence_3d.f90
     src/module_biofilm_3d.f90
     src/module_scalar_vsm_3d.f90
@@ -195,6 +196,16 @@ if(COVOF3D_ENABLE_TESTS)
         add_test(
             NAME s3_j34_les_biofilm_3d_np${NP}
             COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_les_biofilm_3d>
+        )
+    endforeach()
+
+    add_executable(test_elouafa_fc_bt_3d tests/test_elouafa_fc_bt_3d.f90)
+    target_compile_options(test_elouafa_fc_bt_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_elouafa_fc_bt_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 8)
+        add_test(
+            NAME s3_elouafa_fc_bt_incomp_comp_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_elouafa_fc_bt_3d>
         )
     endforeach()
 endif()

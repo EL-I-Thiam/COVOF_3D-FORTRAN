@@ -828,4 +828,102 @@ def build_regression_cases() -> List[Dict[str, Any]]:
         },
     })
 
+    # -------------------------------------------------------------------------
+    # EL OUAFA (2021, 2023) — R15 : Incompressible Monolithique + AB2 +
+    #                         BT_PCD_GMG (Block Gauss-Seidel Fvw/Fuw/Fuv + 4 GMG)
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R15",
+        "week": 3,
+        "group": "G3_ELOUAFA_INCOMP_BT_PCD",
+        "quick": True,
+        "title": "El Ouafa Incomp (MONOLITHIC + AB2 + BT_PCD_GMG + BGS 4-GMG) & Parite MPI",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "cavity_3d",
+        "params": {
+            "umin_range": [-0.25, -0.10],
+            "max_div": 5.0e-6,
+            "parity_tol": 1.0e-7,
+        },
+        "config": {
+            "case_name": "R15_elouafa_incomp_bt_pcd_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_convection": True,
+                "convective_scheme": "UPWIND",
+                "convective_linearization": "ADAMS_BASHFORTH",
+                "fluid1": {"rho": 1.0, "mu": 0.01, "eos": "INCOMPRESSIBLE"},
+            },
+            "time": {"dt": 0.05, "t_final": 1.00, "adaptive_dt": False, "time_scheme": "GEAR"},
+            "boundary_conditions": bc_ldc,
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_PCD_GMG",
+                "use_precond": True,
+                "tol": 1.0e-8,
+                "max_iter": 200,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 20, "log_interval": 10, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # EL OUAFA (2024) — R16 : Compressible All-Mach Monolithique (Tube à choc
+    #                   de Sod 3D, SSP-RK3 + Énergie totale + Éq. 12a-b)
+    # -------------------------------------------------------------------------
+    bc_sod = {
+        "left":   {"type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0},
+        "right":  {"type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0},
+        "bottom": {"type": "FREE_SLIP"}, "top":   {"type": "FREE_SLIP"},
+        "back":   {"type": "FREE_SLIP"}, "front": {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R16",
+        "week": 3,
+        "group": "G3_ELOUAFA_COMP_SOD_3D",
+        "quick": True,
+        "title": "El Ouafa Comp Fluids24 (Tube de Sod 3D, SSP-RK3 + Energie totale) & MPI",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "sod_shock_3d",
+        "params": {
+            "p_star_ref": 0.30313,
+            "u_star_ref": 0.92745,
+            "max_rel_err": 0.15,
+            "max_rel_dm": 1.0e-11,
+            "parity_tol": 1.0e-8,
+        },
+        "config": {
+            "case_name": "R16_elouafa_comp_sod_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 64, "ny": 4, "nz": 4, "lx": 1.0, "ly": 0.08, "lz": 0.08},
+            "physics": {
+                "compressible": True,
+                "enable_ssp_rk3_momentum": True,
+                "enable_energy": True,
+                "enable_convection": True,
+                "fluid1": {"rho": 1.0, "mu": 0.0, "eos": "IDEAL_GAS", "gamma": 1.4, "r_gas": 1.0, "cv": 2.5},
+            },
+            "initial_condition": {"type": "SOD_SHOCK"},
+            "time": {"dt": 0.002, "t_final": 0.10, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_sod,
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-9,
+                "max_iter": 200,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 50, "log_interval": 25, "write_csv_history": True},
+        },
+    })
+
     return cases

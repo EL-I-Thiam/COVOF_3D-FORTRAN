@@ -19,6 +19,7 @@ module module_navier_stokes_3d
   use mpi_f08
   use module_precision,   only: dp, ip
   use module_constants
+  use module_eos,         only: eos_compute_beta_thermal
   use module_config,      only: config_t
   use module_mesh_3d,     only: mesh_3d_t, x_face, y_face, z_face, x_center, y_center, z_center, &
                                 cell_volume, is_in_obstacle_3d
@@ -37,6 +38,7 @@ module module_navier_stokes_3d
   public :: is_u_face_in_obstacle_3d, is_v_face_in_obstacle_3d, is_w_face_in_obstacle_3d
   public :: get_u_obstacle_perm_3d, get_v_obstacle_perm_3d, get_w_obstacle_perm_3d
   public :: get_u_brinkman_coeff_3d, get_v_brinkman_coeff_3d, get_w_brinkman_coeff_3d
+  public :: apply_Fvw_3d, apply_Fuw_3d, apply_Fuv_3d, apply_Np_3d
 
   type :: navier_stokes_3d_t
      integer(ip) :: u_nx = 0_ip, v_ny = 0_ip, w_nz = 0_ip
@@ -46,11 +48,15 @@ module module_navier_stokes_3d
      ! Diagonales Jacobi
      real(dp), allocatable :: diag_u(:), diag_v(:), diag_w(:), diag_p(:)
 
-     ! Stencil 7-points du complément de Schur (nx, ny, nz)
+     ! Stencil 7-points du complément de Schur (nx, ny, nz) et Laplacien PCD A_p^(1/rho)
      real(dp), allocatable :: schur_aW(:, :, :), schur_aE(:, :, :)
      real(dp), allocatable :: schur_aS(:, :, :), schur_aN(:, :, :)
      real(dp), allocatable :: schur_aB(:, :, :), schur_aF(:, :, :)
      real(dp), allocatable :: schur_aP(:, :, :)
+     real(dp), allocatable :: pcd_aW(:, :, :), pcd_aE(:, :, :)
+     real(dp), allocatable :: pcd_aS(:, :, :), pcd_aN(:, :, :)
+     real(dp), allocatable :: pcd_aB(:, :, :), pcd_aF(:, :, :)
+     real(dp), allocatable :: pcd_aP(:, :, :)
 
      ! Stencils 7-points des blocs vitesse Fu, Fv, Fw
      real(dp), allocatable :: u_aW(:, :, :), u_aE(:, :, :), u_aS(:, :, :), u_aN(:, :, :)
@@ -64,8 +70,8 @@ module module_navier_stokes_3d
      real(dp), allocatable   :: u_tmp(:, :, :), v_tmp(:, :, :), w_tmp(:, :, :), p_tmp(:, :, :)
      type(halo_buffers_3d_t) :: halos
 
-     ! Hiérarchie Multigrille GMG 3D dédiée au complément de Schur
-     type(mg_3d_t) :: schur_mg
+     ! 4 Hiérarchies Multigrille GMG 3D (El Ouafa et al. 2023 : Schur/PCD + Fu + Fv + Fw)
+     type(mg_3d_t) :: schur_mg, pcd_mg, u_mg, v_mg, w_mg
   contains
      procedure :: init                         => ns_init_3d
      procedure :: destroy                      => ns_destroy_3d
@@ -402,6 +408,13 @@ contains
     allocate(this%schur_aB(nx, ny, nz), source=0.0_dp)
     allocate(this%schur_aF(nx, ny, nz), source=0.0_dp)
     allocate(this%schur_aP(nx, ny, nz), source=1.0_dp)
+    allocate(this%pcd_aW(nx, ny, nz), source=0.0_dp)
+    allocate(this%pcd_aE(nx, ny, nz), source=0.0_dp)
+    allocate(this%pcd_aS(nx, ny, nz), source=0.0_dp)
+    allocate(this%pcd_aN(nx, ny, nz), source=0.0_dp)
+    allocate(this%pcd_aB(nx, ny, nz), source=0.0_dp)
+    allocate(this%pcd_aF(nx, ny, nz), source=0.0_dp)
+    allocate(this%pcd_aP(nx, ny, nz), source=1.0_dp)
 
     allocate(this%u_aW(this%u_nx, ny, nz), source=0.0_dp)
     allocate(this%u_aE(this%u_nx, ny, nz), source=0.0_dp)
@@ -440,11 +453,25 @@ contains
     allocate(this%halos%send_f(0:nx+1, 0:ny+1), this%halos%recv_f(0:nx+1, 0:ny+1))
 
     if (cfg%solver_type == SOLVER_MONOLITHIC .and. &
-        (cfg%precond_type == PRECOND_BT_SBP_GMG .or. cfg%multigrid%enabled)) then
+        (cfg%precond_type == PRECOND_BT_SBP_GMG .or. &
+         cfg%precond_type == PRECOND_BT_PCD_GMG .or. cfg%multigrid%enabled)) then
        call mg_init_3d(this%schur_mg, mesh, cfg%multigrid%max_levels, &
                        cfg%multigrid%nu_pre, cfg%multigrid%nu_post, &
                        cfg%multigrid%coarse_sweeps, cfg%multigrid%omega_smooth, &
                        (.not. cfg%compressible))
+       if (cfg%precond_type == PRECOND_BT_PCD_GMG) then
+          call mg_init_3d(this%pcd_mg, mesh, cfg%multigrid%max_levels, &
+                          cfg%multigrid%nu_pre, cfg%multigrid%nu_post, &
+                          cfg%multigrid%coarse_sweeps, cfg%multigrid%omega_smooth, &
+                          (.not. cfg%compressible))
+       end if
+       ! 3 hiérarchies GMG 3D pour Fu, Fv, Fw (El Ouafa et al., C&F 2023 §2.3.2 & §3.1)
+       call mg_init_3d(this%u_mg, mesh, cfg%multigrid%max_levels, &
+                       1_ip, 1_ip, 8_ip, cfg%multigrid%omega_smooth, .false.)
+       call mg_init_3d(this%v_mg, mesh, cfg%multigrid%max_levels, &
+                       1_ip, 1_ip, 8_ip, cfg%multigrid%omega_smooth, .false.)
+       call mg_init_3d(this%w_mg, mesh, cfg%multigrid%max_levels, &
+                       1_ip, 1_ip, 8_ip, cfg%multigrid%omega_smooth, .false.)
     end if
   end subroutine ns_init_3d
 
@@ -452,12 +479,18 @@ contains
     class(navier_stokes_3d_t), intent(inout) :: this
 
     call mg_destroy_3d(this%schur_mg)
+    call mg_destroy_3d(this%pcd_mg)
+    call mg_destroy_3d(this%u_mg)
+    call mg_destroy_3d(this%v_mg)
+    call mg_destroy_3d(this%w_mg)
     if (allocated(this%diag_u))   deallocate(this%diag_u)
     if (allocated(this%diag_v))   deallocate(this%diag_v)
     if (allocated(this%diag_w))   deallocate(this%diag_w)
     if (allocated(this%diag_p))   deallocate(this%diag_p)
     if (allocated(this%schur_aW)) deallocate(this%schur_aW, this%schur_aE, this%schur_aS, &
                                              this%schur_aN, this%schur_aB, this%schur_aF, this%schur_aP)
+    if (allocated(this%pcd_aW))   deallocate(this%pcd_aW, this%pcd_aE, this%pcd_aS, &
+                                             this%pcd_aN, this%pcd_aB, this%pcd_aF, this%pcd_aP)
     if (allocated(this%u_aW))     deallocate(this%u_aW, this%u_aE, this%u_aS, this%u_aN, &
                                              this%u_aB, this%u_aF, this%u_aP)
     if (allocated(this%v_aW))     deallocate(this%v_aW, this%v_aE, this%v_aS, this%v_aN, &
@@ -695,44 +728,83 @@ contains
 
   !-----------------------------------------------------------------------------
   ! Flux convectifs de face (6 faces) pour volumes de contrôle décalés u, v, w
+  ! Supporte :
+  !  - Picard (El Ouafa C&F 2023 Éq. 3a) : u^n
+  !  - Adams-Bashforth AB2 (El Ouafa Fluids 2021 Éq. 10) : 2*u^n - u^{n-1}
   !-----------------------------------------------------------------------------
-  pure subroutine compute_u_conv_fluxes_3d(f, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+  pure real(dp) function adv_u_val(f, cfg, i, j, k)
+    type(flow_fields_3d_t), intent(in) :: f
+    type(config_t),         intent(in) :: cfg
+    integer(ip),            intent(in) :: i, j, k
+    if (cfg%convective_linearization == CONV_LIN_ADAMS_BASHFORTH .and. f%has_nm1) then
+       adv_u_val = 2.0_dp * f%u_old(i, j, k) - f%u_nm1(i, j, k)
+    else
+       adv_u_val = f%u(i, j, k)
+    end if
+  end function adv_u_val
+
+  pure real(dp) function adv_v_val(f, cfg, i, j, k)
+    type(flow_fields_3d_t), intent(in) :: f
+    type(config_t),         intent(in) :: cfg
+    integer(ip),            intent(in) :: i, j, k
+    if (cfg%convective_linearization == CONV_LIN_ADAMS_BASHFORTH .and. f%has_nm1) then
+       adv_v_val = 2.0_dp * f%v_old(i, j, k) - f%v_nm1(i, j, k)
+    else
+       adv_v_val = f%v(i, j, k)
+    end if
+  end function adv_v_val
+
+  pure real(dp) function adv_w_val(f, cfg, i, j, k)
+    type(flow_fields_3d_t), intent(in) :: f
+    type(config_t),         intent(in) :: cfg
+    integer(ip),            intent(in) :: i, j, k
+    if (cfg%convective_linearization == CONV_LIN_ADAMS_BASHFORTH .and. f%has_nm1) then
+       adv_w_val = 2.0_dp * f%w_old(i, j, k) - f%w_nm1(i, j, k)
+    else
+       adv_w_val = f%w(i, j, k)
+    end if
+  end function adv_w_val
+
+  pure subroutine compute_u_conv_fluxes_3d(f, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
     type(flow_fields_3d_t), intent(in)  :: f
+    type(config_t),         intent(in)  :: cfg
     integer(ip),            intent(in)  :: i, j, k
     real(dp),               intent(in)  :: ax, ay, az
     real(dp),               intent(out) :: FE, FW, FN, FS, FF, FB
-    FE = 0.5_dp * (f%u(i, j, k) + f%u(i+1, j, k)) * ax
-    FW = 0.5_dp * (f%u(i-1, j, k) + f%u(i, j, k)) * ax
-    FN = 0.5_dp * (f%v(i-1, j+1, k) + f%v(i, j+1, k)) * ay
-    FS = 0.5_dp * (f%v(i-1, j,   k) + f%v(i, j,   k)) * ay
-    FF = 0.5_dp * (f%w(i-1, j, k+1) + f%w(i, j, k+1)) * az
-    FB = 0.5_dp * (f%w(i-1, j, k)   + f%w(i, j, k))   * az
+    FE = 0.5_dp * (adv_u_val(f, cfg, i,   j, k) + adv_u_val(f, cfg, i+1, j, k)) * ax
+    FW = 0.5_dp * (adv_u_val(f, cfg, i-1, j, k) + adv_u_val(f, cfg, i,   j, k)) * ax
+    FN = 0.5_dp * (adv_v_val(f, cfg, i-1, j+1, k) + adv_v_val(f, cfg, i, j+1, k)) * ay
+    FS = 0.5_dp * (adv_v_val(f, cfg, i-1, j,   k) + adv_v_val(f, cfg, i, j,   k)) * ay
+    FF = 0.5_dp * (adv_w_val(f, cfg, i-1, j, k+1) + adv_w_val(f, cfg, i, j, k+1)) * az
+    FB = 0.5_dp * (adv_w_val(f, cfg, i-1, j, k)   + adv_w_val(f, cfg, i, j, k))   * az
   end subroutine compute_u_conv_fluxes_3d
 
-  pure subroutine compute_v_conv_fluxes_3d(f, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+  pure subroutine compute_v_conv_fluxes_3d(f, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
     type(flow_fields_3d_t), intent(in)  :: f
+    type(config_t),         intent(in)  :: cfg
     integer(ip),            intent(in)  :: i, j, k
     real(dp),               intent(in)  :: ax, ay, az
     real(dp),               intent(out) :: FE, FW, FN, FS, FF, FB
-    FE = 0.5_dp * (f%u(i+1, j-1, k) + f%u(i+1, j, k)) * ax
-    FW = 0.5_dp * (f%u(i,   j-1, k) + f%u(i,   j, k)) * ax
-    FN = 0.5_dp * (f%v(i, j, k) + f%v(i, j+1, k)) * ay
-    FS = 0.5_dp * (f%v(i, j-1, k) + f%v(i, j, k)) * ay
-    FF = 0.5_dp * (f%w(i, j-1, k+1) + f%w(i, j, k+1)) * az
-    FB = 0.5_dp * (f%w(i, j-1, k)   + f%w(i, j, k))   * az
+    FE = 0.5_dp * (adv_u_val(f, cfg, i+1, j-1, k) + adv_u_val(f, cfg, i+1, j, k)) * ax
+    FW = 0.5_dp * (adv_u_val(f, cfg, i,   j-1, k) + adv_u_val(f, cfg, i,   j, k)) * ax
+    FN = 0.5_dp * (adv_v_val(f, cfg, i, j,   k) + adv_v_val(f, cfg, i, j+1, k)) * ay
+    FS = 0.5_dp * (adv_v_val(f, cfg, i, j-1, k) + adv_v_val(f, cfg, i, j,   k)) * ay
+    FF = 0.5_dp * (adv_w_val(f, cfg, i, j-1, k+1) + adv_w_val(f, cfg, i, j, k+1)) * az
+    FB = 0.5_dp * (adv_w_val(f, cfg, i, j-1, k)   + adv_w_val(f, cfg, i, j, k))   * az
   end subroutine compute_v_conv_fluxes_3d
 
-  pure subroutine compute_w_conv_fluxes_3d(f, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+  pure subroutine compute_w_conv_fluxes_3d(f, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
     type(flow_fields_3d_t), intent(in)  :: f
+    type(config_t),         intent(in)  :: cfg
     integer(ip),            intent(in)  :: i, j, k
     real(dp),               intent(in)  :: ax, ay, az
     real(dp),               intent(out) :: FE, FW, FN, FS, FF, FB
-    FE = 0.5_dp * (f%u(i+1, j, k-1) + f%u(i+1, j, k)) * ax
-    FW = 0.5_dp * (f%u(i,   j, k-1) + f%u(i,   j, k)) * ax
-    FN = 0.5_dp * (f%v(i, j+1, k-1) + f%v(i, j+1, k)) * ay
-    FS = 0.5_dp * (f%v(i, j,   k-1) + f%v(i, j,   k)) * ay
-    FF = 0.5_dp * (f%w(i, j, k) + f%w(i, j, k+1)) * az
-    FB = 0.5_dp * (f%w(i, j, k-1) + f%w(i, j, k)) * az
+    FE = 0.5_dp * (adv_u_val(f, cfg, i+1, j, k-1) + adv_u_val(f, cfg, i+1, j, k)) * ax
+    FW = 0.5_dp * (adv_u_val(f, cfg, i,   j, k-1) + adv_u_val(f, cfg, i,   j, k)) * ax
+    FN = 0.5_dp * (adv_v_val(f, cfg, i, j+1, k-1) + adv_v_val(f, cfg, i, j+1, k)) * ay
+    FS = 0.5_dp * (adv_v_val(f, cfg, i, j,   k-1) + adv_v_val(f, cfg, i, j,   k)) * ay
+    FF = 0.5_dp * (adv_w_val(f, cfg, i, j, k)   + adv_w_val(f, cfg, i, j, k+1)) * az
+    FB = 0.5_dp * (adv_w_val(f, cfg, i, j, k-1) + adv_w_val(f, cfg, i, j, k))   * az
   end subroutine compute_w_conv_fluxes_3d
 
   pure real(dp) function conv_face_val(F_flux, phi_L, phi_R, scheme)
@@ -762,18 +834,23 @@ contains
     real(dp)    :: rho_f, val, visc, conv, brink, grad_p, al_term
     real(dp)    :: FE, FW, FN, FS, FF, FB
     real(dp)    :: tau_e, tau_w, tau_n, tau_s, tau_f, tau_b
-    real(dp)    :: div_p, div_m, r_p, r_m, chi_loc, reg_p
-    logical     :: is_al, use_conv, is_wall, is_solid
+    real(dp)    :: div_p, div_m, r_p, r_m, chi_loc, reg_p, beta_th, cf, b1, b2
+    real(dp)    :: uc, vc, wc, dp_dx, dp_dy, dp_dz, dT_dx, dT_dy, dT_dz
+    real(dp)    :: du_dx, du_dy, du_dz, dv_dx, dv_dy, dv_dz, dw_dx, dw_dy, dw_dz
+    real(dp)    :: v_at_u, w_at_u, u_at_v, w_at_v, u_at_w, v_at_w
+    logical     :: is_al, use_conv, use_newton, is_wall, is_solid, use_ssp
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
     dx = mesh%dx; dy = mesh%dy; dz = mesh%dz
     ax = dy * dz; ay = dx * dz; az = dx * dy
-    dvol    = dx * dy * dz
-    dt_safe = max(1.0e-15_dp, dt)
-    c_time  = merge(1.5_dp, 1.0_dp, cfg%time_scheme == TIME_SCHEME_GEAR .and. fields_ref%has_nm1)
-    is_al   = (cfg%solver_type == SOLVER_AUGMENTED_LAGRANGIAN .or. &
-               cfg%solver_type == SOLVER_AAL .or. cfg%solver_type == SOLVER_CAAL)
-    use_conv = (cfg%enable_convection .and. cfg%convective_linearization /= CONV_LIN_ADAMS_BASHFORTH)
+    dvol       = dx * dy * dz
+    dt_safe    = max(1.0e-15_dp, dt)
+    use_ssp    = (cfg%compressible .and. cfg%enable_ssp_rk3_momentum)
+    c_time     = merge(1.5_dp, 1.0_dp, (.not. use_ssp) .and. cfg%time_scheme == TIME_SCHEME_GEAR .and. fields_ref%has_nm1)
+    is_al      = (cfg%solver_type == SOLVER_AUGMENTED_LAGRANGIAN .or. &
+                  cfg%solver_type == SOLVER_AAL .or. cfg%solver_type == SOLVER_CAAL)
+    use_conv   = (cfg%enable_convection .and. (.not. use_ssp))
+    use_newton = (use_conv .and. cfg%convective_linearization == CONV_LIN_NEWTON)
 
     call unpack_homogeneous_3d(this, mesh, cfg, x_vec)
 
@@ -811,9 +888,19 @@ contains
              ! Instationnaire
              val = (c_time * rho_f * dvol / dt_safe) * this%u_tmp(i, j, k)
 
-             ! Tenseur visqueux 3D complet : -div[mu(grad u + grad u^T)]
+             ! Tenseur visqueux 3D complet : -div[mu(grad u + grad u^T) - 2/3*mu*div(u)*I]
              tau_e = 2.0_dp * fields_ref%mu(i,   j, k) * (this%u_tmp(i+1, j, k) - this%u_tmp(i,   j, k)) / dx
              tau_w = 2.0_dp * fields_ref%mu(i-1, j, k) * (this%u_tmp(i,   j, k) - this%u_tmp(i-1, j, k)) / dx
+             if (cfg%compressible) then
+                div_p = (this%u_tmp(i+1, j, k) - this%u_tmp(i, j, k)) / dx + &
+                        (this%v_tmp(i, j+1, k) - this%v_tmp(i, j, k)) / dy + &
+                        (this%w_tmp(i, j, k+1) - this%w_tmp(i, j, k)) / dz
+                div_m = (this%u_tmp(i, j, k)     - this%u_tmp(i-1, j, k)) / dx + &
+                        (this%v_tmp(i-1, j+1, k) - this%v_tmp(i-1, j, k)) / dy + &
+                        (this%w_tmp(i-1, j, k+1) - this%w_tmp(i-1, j, k)) / dz
+                tau_e = tau_e - (2.0_dp / 3.0_dp) * fields_ref%mu(i,   j, k) * div_p
+                tau_w = tau_w - (2.0_dp / 3.0_dp) * fields_ref%mu(i-1, j, k) * div_m
+             end if
              tau_n = fields_ref%mu_xy(i, j+1, k) * ( (this%u_tmp(i, j+1, k) - this%u_tmp(i, j, k)) / dy + &
                                                      (this%v_tmp(i, j+1, k) - this%v_tmp(i-1, j+1, k)) / dx )
              tau_s = fields_ref%mu_xy(i, j,   k) * ( (this%u_tmp(i, j,   k) - this%u_tmp(i, j-1, k)) / dy + &
@@ -824,10 +911,10 @@ contains
                                                      (this%w_tmp(i, j, k)   - this%w_tmp(i-1, j, k)) / dx )
              visc = -( (tau_e - tau_w) * ax + (tau_n - tau_s) * ay + (tau_f - tau_b) * az )
 
-             ! Convection 3D
+             ! Convection 3D (Picard / Adams-Bashforth AB2 / Newton)
              conv = 0.0_dp
              if (use_conv) then
-                call compute_u_conv_fluxes_3d(fields_ref, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+                call compute_u_conv_fluxes_3d(fields_ref, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
                 conv = rho_f * ( &
                      conv_face_val(FE, this%u_tmp(i,   j, k), this%u_tmp(i+1, j, k), cfg%convective_scheme) - &
                      conv_face_val(FW, this%u_tmp(i-1, j, k), this%u_tmp(i,   j, k), cfg%convective_scheme) + &
@@ -835,6 +922,16 @@ contains
                      conv_face_val(FS, this%u_tmp(i, j-1, k), this%u_tmp(i, j,   k), cfg%convective_scheme) + &
                      conv_face_val(FF, this%u_tmp(i, j, k),   this%u_tmp(i, j, k+1), cfg%convective_scheme) - &
                      conv_face_val(FB, this%u_tmp(i, j, k-1), this%u_tmp(i, j, k),   cfg%convective_scheme) )
+                if (use_newton) then
+                   du_dx = (fields_ref%u(i+1, j, k) - fields_ref%u(i-1, j, k)) / (2.0_dp * dx)
+                   du_dy = (fields_ref%u(i, j+1, k) - fields_ref%u(i, j-1, k)) / (2.0_dp * dy)
+                   du_dz = (fields_ref%u(i, j, k+1) - fields_ref%u(i, j, k-1)) / (2.0_dp * dz)
+                   v_at_u = 0.25_dp * (this%v_tmp(i-1, j, k) + this%v_tmp(i, j, k) + &
+                                       this%v_tmp(i-1, j+1, k) + this%v_tmp(i, j+1, k))
+                   w_at_u = 0.25_dp * (this%w_tmp(i-1, j, k) + this%w_tmp(i, j, k) + &
+                                       this%w_tmp(i-1, j, k+1) + this%w_tmp(i, j, k+1))
+                   conv = conv + rho_f * (this%u_tmp(i, j, k) * du_dx + v_at_u * du_dy + w_at_u * du_dz) * dvol
+                end if
              end if
 
              ! Darcy-Brinkman 3D
@@ -903,6 +1000,16 @@ contains
                                                      (this%u_tmp(i,   j, k) - this%u_tmp(i,   j-1, k)) / dy )
              tau_n = 2.0_dp * fields_ref%mu(i, j,   k) * (this%v_tmp(i, j+1, k) - this%v_tmp(i, j,   k)) / dy
              tau_s = 2.0_dp * fields_ref%mu(i, j-1, k) * (this%v_tmp(i, j,   k) - this%v_tmp(i, j-1, k)) / dy
+             if (cfg%compressible) then
+                div_p = (this%u_tmp(i+1, j, k) - this%u_tmp(i, j, k)) / dx + &
+                        (this%v_tmp(i, j+1, k) - this%v_tmp(i, j, k)) / dy + &
+                        (this%w_tmp(i, j, k+1) - this%w_tmp(i, j, k)) / dz
+                div_m = (this%u_tmp(i+1, j-1, k) - this%u_tmp(i, j-1, k)) / dx + &
+                        (this%v_tmp(i, j,     k) - this%v_tmp(i, j-1, k)) / dy + &
+                        (this%w_tmp(i, j-1, k+1) - this%w_tmp(i, j-1, k)) / dz
+                tau_n = tau_n - (2.0_dp / 3.0_dp) * fields_ref%mu(i, j,   k) * div_p
+                tau_s = tau_s - (2.0_dp / 3.0_dp) * fields_ref%mu(i, j-1, k) * div_m
+             end if
              tau_f = fields_ref%mu_yz(i, j, k+1) * ( (this%v_tmp(i, j, k+1) - this%v_tmp(i, j, k)) / dz + &
                                                      (this%w_tmp(i, j, k+1) - this%w_tmp(i, j-1, k+1)) / dy )
              tau_b = fields_ref%mu_yz(i, j, k)   * ( (this%v_tmp(i, j, k)   - this%v_tmp(i, j, k-1)) / dz + &
@@ -911,7 +1018,7 @@ contains
 
              conv = 0.0_dp
              if (use_conv) then
-                call compute_v_conv_fluxes_3d(fields_ref, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+                call compute_v_conv_fluxes_3d(fields_ref, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
                 conv = rho_f * ( &
                      conv_face_val(FE, this%v_tmp(i,   j, k), this%v_tmp(i+1, j, k), cfg%convective_scheme) - &
                      conv_face_val(FW, this%v_tmp(i-1, j, k), this%v_tmp(i,   j, k), cfg%convective_scheme) + &
@@ -919,6 +1026,16 @@ contains
                      conv_face_val(FS, this%v_tmp(i, j-1, k), this%v_tmp(i, j,   k), cfg%convective_scheme) + &
                      conv_face_val(FF, this%v_tmp(i, j, k),   this%v_tmp(i, j, k+1), cfg%convective_scheme) - &
                      conv_face_val(FB, this%v_tmp(i, j, k-1), this%v_tmp(i, j, k),   cfg%convective_scheme) )
+                if (use_newton) then
+                   dv_dx = (fields_ref%v(i+1, j, k) - fields_ref%v(i-1, j, k)) / (2.0_dp * dx)
+                   dv_dy = (fields_ref%v(i, j+1, k) - fields_ref%v(i, j-1, k)) / (2.0_dp * dy)
+                   dv_dz = (fields_ref%v(i, j, k+1) - fields_ref%v(i, j, k-1)) / (2.0_dp * dz)
+                   u_at_v = 0.25_dp * (this%u_tmp(i, j-1, k) + this%u_tmp(i+1, j-1, k) + &
+                                       this%u_tmp(i, j, k) + this%u_tmp(i+1, j, k))
+                   w_at_v = 0.25_dp * (this%w_tmp(i, j-1, k) + this%w_tmp(i, j, k) + &
+                                       this%w_tmp(i, j-1, k+1) + this%w_tmp(i, j, k+1))
+                   conv = conv + rho_f * (u_at_v * dv_dx + this%v_tmp(i, j, k) * dv_dy + w_at_v * dv_dz) * dvol
+                end if
              end if
 
              brink = get_v_brinkman_coeff_3d(mesh, cfg, fields_ref, i, j, k, dvol) * this%v_tmp(i, j, k)
@@ -988,11 +1105,21 @@ contains
                                                      (this%v_tmp(i, j,   k) - this%v_tmp(i, j,   k-1)) / dz )
              tau_f = 2.0_dp * fields_ref%mu(i, j, k)   * (this%w_tmp(i, j, k+1) - this%w_tmp(i, j, k))   / dz
              tau_b = 2.0_dp * fields_ref%mu(i, j, k-1) * (this%w_tmp(i, j, k)   - this%w_tmp(i, j, k-1)) / dz
+             if (cfg%compressible) then
+                div_p = (this%u_tmp(i+1, j, k) - this%u_tmp(i, j, k)) / dx + &
+                        (this%v_tmp(i, j+1, k) - this%v_tmp(i, j, k)) / dy + &
+                        (this%w_tmp(i, j, k+1) - this%w_tmp(i, j, k)) / dz
+                div_m = (this%u_tmp(i+1, j, k-1) - this%u_tmp(i, j, k-1)) / dx + &
+                        (this%v_tmp(i, j+1, k-1) - this%v_tmp(i, j, k-1)) / dy + &
+                        (this%w_tmp(i, j, k)     - this%w_tmp(i, j, k-1)) / dz
+                tau_f = tau_f - (2.0_dp / 3.0_dp) * fields_ref%mu(i, j, k)   * div_p
+                tau_b = tau_b - (2.0_dp / 3.0_dp) * fields_ref%mu(i, j, k-1) * div_m
+             end if
              visc = -( (tau_e - tau_w) * ax + (tau_n - tau_s) * ay + (tau_f - tau_b) * az )
 
              conv = 0.0_dp
              if (use_conv) then
-                call compute_w_conv_fluxes_3d(fields_ref, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+                call compute_w_conv_fluxes_3d(fields_ref, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
                 conv = rho_f * ( &
                      conv_face_val(FE, this%w_tmp(i,   j, k), this%w_tmp(i+1, j, k), cfg%convective_scheme) - &
                      conv_face_val(FW, this%w_tmp(i-1, j, k), this%w_tmp(i,   j, k), cfg%convective_scheme) + &
@@ -1000,6 +1127,16 @@ contains
                      conv_face_val(FS, this%w_tmp(i, j-1, k), this%w_tmp(i, j,   k), cfg%convective_scheme) + &
                      conv_face_val(FF, this%w_tmp(i, j, k),   this%w_tmp(i, j, k+1), cfg%convective_scheme) - &
                      conv_face_val(FB, this%w_tmp(i, j, k-1), this%w_tmp(i, j, k),   cfg%convective_scheme) )
+                if (use_newton) then
+                   dw_dx = (fields_ref%w(i+1, j, k) - fields_ref%w(i-1, j, k)) / (2.0_dp * dx)
+                   dw_dy = (fields_ref%w(i, j+1, k) - fields_ref%w(i, j-1, k)) / (2.0_dp * dy)
+                   dw_dz = (fields_ref%w(i, j, k+1) - fields_ref%w(i, j, k-1)) / (2.0_dp * dz)
+                   u_at_w = 0.25_dp * (this%u_tmp(i, j, k-1) + this%u_tmp(i+1, j, k-1) + &
+                                       this%u_tmp(i, j, k) + this%u_tmp(i+1, j, k))
+                   v_at_w = 0.25_dp * (this%v_tmp(i, j, k-1) + this%v_tmp(i, j+1, k-1) + &
+                                       this%v_tmp(i, j, k) + this%v_tmp(i, j+1, k))
+                   conv = conv + rho_f * (u_at_w * dw_dx + v_at_w * dw_dy + this%w_tmp(i, j, k) * dw_dz) * dvol
+                end if
              end if
 
              brink = get_w_brinkman_coeff_3d(mesh, cfg, fields_ref, i, j, k, dvol) * this%w_tmp(i, j, k)
@@ -1028,7 +1165,10 @@ contains
     end do
 
     !---------------------------------------------------------------------------
-    ! 4. Équation de continuité (si MONOLITHIC) : +div(u)*dvol + (chi_T/dt)*p*dvol
+    ! 4. Équation de continuité (si MONOLITHIC) :
+    !    - Incompressible (El Ouafa 2021/2023) : div(u)*dvol = 0 (+ pinning (1,1,1))
+    !    - Compressible   (El Ouafa 2024 Éq.12a) :
+    !        div(v)*dvol + (chi_T/dt)*p*dvol + (chi_T*grad p^n + beta*grad T^n).v*dvol
     !---------------------------------------------------------------------------
     if (cfg%solver_type == SOLVER_MONOLITHIC) then
        do k = 1_ip, nz
@@ -1038,15 +1178,40 @@ contains
                 div_p = (this%u_tmp(i+1, j, k) - this%u_tmp(i, j, k)) * ax + &
                         (this%v_tmp(i, j+1, k) - this%v_tmp(i, j, k)) * ay + &
                         (this%w_tmp(i, j, k+1) - this%w_tmp(i, j, k)) * az
-                chi_loc = 0.0_dp
                 if (cfg%compressible .and. allocated(fields_ref%chi_T)) then
-                   chi_loc = (fields_ref%chi_T(i, j, k) / dt_safe) * dvol
+                   chi_loc = fields_ref%chi_T(i, j, k)
+                   uc = 0.5_dp * (this%u_tmp(i, j, k) + this%u_tmp(i+1, j, k))
+                   vc = 0.5_dp * (this%v_tmp(i, j, k) + this%v_tmp(i, j+1, k))
+                   wc = 0.5_dp * (this%w_tmp(i, j, k) + this%w_tmp(i, j, k+1))
+                   dp_dx = (fields_ref%p_old(i+1, j, k) - fields_ref%p_old(i-1, j, k)) / (2.0_dp * dx)
+                   dp_dy = (fields_ref%p_old(i, j+1, k) - fields_ref%p_old(i, j-1, k)) / (2.0_dp * dy)
+                   dp_dz = (fields_ref%p_old(i, j, k+1) - fields_ref%p_old(i, j, k-1)) / (2.0_dp * dz)
+                   val = div_p + (chi_loc / dt_safe) * dvol * this%p_tmp(i, j, k) + &
+                         chi_loc * (uc * dp_dx + vc * dp_dy + wc * dp_dz) * dvol
+                   if (cfg%enable_energy) then
+                      cf = merge(min(1.0_dp, max(0.0_dp, fields_ref%C(i, j, k))), 1.0_dp, cfg%enable_two_phase)
+                      b1 = eos_compute_beta_thermal(cfg%eos1_type, fields_ref%p_old(i,j,k), fields_ref%T(i,j,k), &
+                                                    fields_ref%rho(i,j,k), cfg%gamma1, cfg%cv1, cfg%r_gas1, cfg%p_inf1)
+                      if (cfg%enable_two_phase) then
+                         b2 = eos_compute_beta_thermal(cfg%eos2_type, fields_ref%p_old(i,j,k), fields_ref%T(i,j,k), &
+                                                       fields_ref%rho(i,j,k), cfg%gamma2, cfg%cv2, cfg%r_gas2, cfg%p_inf2)
+                      else
+                         b2 = b1
+                      end if
+                      beta_th = cf * b1 + (1.0_dp - cf) * b2
+                      dT_dx = (fields_ref%T(i+1, j, k) - fields_ref%T(i-1, j, k)) / (2.0_dp * dx)
+                      dT_dy = (fields_ref%T(i, j+1, k) - fields_ref%T(i, j-1, k)) / (2.0_dp * dy)
+                      dT_dz = (fields_ref%T(i, j, k+1) - fields_ref%T(i, j, k-1)) / (2.0_dp * dz)
+                      val = val + beta_th * (uc * dT_dx + vc * dT_dy + wc * dT_dz) * dvol
+                   end if
+                   y_vec(dof) = val
+                else
+                   reg_p = 0.0_dp
+                   if (mesh%rank == 0_ip .and. i == 1_ip .and. j == 1_ip .and. k == 1_ip) then
+                      reg_p = 1.0e-10_dp * dvol
+                   end if
+                   y_vec(dof) = div_p + reg_p * this%p_tmp(i, j, k)
                 end if
-                reg_p = 0.0_dp
-                if (.not. cfg%compressible .and. mesh%rank == 0_ip .and. i == 1_ip .and. j == 1_ip .and. k == 1_ip) then
-                   reg_p = 1.0e-10_dp * dvol
-                end if
-                y_vec(dof) = div_p + (chi_loc + reg_p) * this%p_tmp(i, j, k)
              end do
           end do
        end do
@@ -1066,18 +1231,23 @@ contains
 
     integer(ip) :: i, j, k, dof, nx, ny, nz
     real(dp)    :: dx, dy, dz, ax, ay, az, dvol, dt_safe, c_time
-    real(dp)    :: rho_f, val, bouss, T_f, wall_visc, drho_s, s_f
-    logical     :: is_wall, is_solid, use_bdf2, sed_bouss
+    real(dp)    :: rho_f, val, bouss, T_f, wall_visc, drho_s, s_f, cf, b1, b2, beta_th
+    real(dp)    :: du_dx, du_dy, du_dz, dv_dx, dv_dy, dv_dz, dw_dx, dw_dy, dw_dz
+    real(dp)    :: v_at_u, w_at_u, u_at_v, w_at_v, u_at_w, v_at_w
+    logical     :: is_wall, is_solid, use_bdf2, sed_bouss, use_ssp, use_newton
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
     dx = mesh%dx; dy = mesh%dy; dz = mesh%dz
     ax = dy * dz; ay = dx * dz; az = dx * dy
-    dvol      = dx * dy * dz
-    dt_safe   = max(1.0e-15_dp, dt)
-    use_bdf2  = (cfg%time_scheme == TIME_SCHEME_GEAR .and. fields%has_nm1)
-    c_time    = merge(1.5_dp, 1.0_dp, use_bdf2)
-    sed_bouss = (cfg%sediment%enabled .and. allocated(fields%S) .and. &
-                 trim(adjustl(cfg%sediment%buoyancy_mode)) == "BOUSSINESQ")
+    dvol       = dx * dy * dz
+    dt_safe    = max(1.0e-15_dp, dt)
+    use_ssp    = (cfg%compressible .and. cfg%enable_ssp_rk3_momentum .and. allocated(fields%rhou_star))
+    use_bdf2   = ((.not. use_ssp) .and. cfg%time_scheme == TIME_SCHEME_GEAR .and. fields%has_nm1)
+    c_time     = merge(1.5_dp, 1.0_dp, use_bdf2)
+    use_newton = (cfg%enable_convection .and. (.not. use_ssp) .and. &
+                  cfg%convective_linearization == CONV_LIN_NEWTON)
+    sed_bouss  = (cfg%sediment%enabled .and. allocated(fields%S) .and. &
+                  trim(adjustl(cfg%sediment%buoyancy_mode)) == "BOUSSINESQ")
 
     ! 1. RHS u
     dof = 0_ip
@@ -1107,11 +1277,23 @@ contains
                 cycle
              end if
 
-             if (use_bdf2) then
+             if (use_ssp) then
+                val = fields%rhou_star(i, j, k) * dvol / dt_safe
+             else if (use_bdf2) then
                 val = (2.0_dp * fields%rho_u_old(i, j, k) * fields%u_old(i, j, k) - &
                        0.5_dp * fields%rho_u_nm1(i, j, k) * fields%u_nm1(i, j, k)) * dvol / dt_safe
              else
                 val = (fields%rho_u_old(i, j, k) * fields%u_old(i, j, k)) * dvol / dt_safe
+             end if
+             if (use_newton) then
+                du_dx = (fields%u(i+1, j, k) - fields%u(i-1, j, k)) / (2.0_dp * dx)
+                du_dy = (fields%u(i, j+1, k) - fields%u(i, j-1, k)) / (2.0_dp * dy)
+                du_dz = (fields%u(i, j, k+1) - fields%u(i, j, k-1)) / (2.0_dp * dz)
+                v_at_u = 0.25_dp * (fields%v(i-1, j, k) + fields%v(i, j, k) + &
+                                    fields%v(i-1, j+1, k) + fields%v(i, j+1, k))
+                w_at_u = 0.25_dp * (fields%w(i-1, j, k) + fields%w(i, j, k) + &
+                                    fields%w(i-1, j, k+1) + fields%w(i, j, k+1))
+                val = val + rho_f * (fields%u(i, j, k) * du_dx + v_at_u * du_dy + w_at_u * du_dz) * dvol
              end if
 
              ! Gravité & Boussinesq (thermique + sédiments) + Tension de surface
@@ -1179,11 +1361,23 @@ contains
                 cycle
              end if
 
-             if (use_bdf2) then
+             if (use_ssp) then
+                val = fields%rhov_star(i, j, k) * dvol / dt_safe
+             else if (use_bdf2) then
                 val = (2.0_dp * fields%rho_v_old(i, j, k) * fields%v_old(i, j, k) - &
                        0.5_dp * fields%rho_v_nm1(i, j, k) * fields%v_nm1(i, j, k)) * dvol / dt_safe
              else
                 val = (fields%rho_v_old(i, j, k) * fields%v_old(i, j, k)) * dvol / dt_safe
+             end if
+             if (use_newton) then
+                dv_dx = (fields%v(i+1, j, k) - fields%v(i-1, j, k)) / (2.0_dp * dx)
+                dv_dy = (fields%v(i, j+1, k) - fields%v(i, j-1, k)) / (2.0_dp * dy)
+                dv_dz = (fields%v(i, j, k+1) - fields%v(i, j, k-1)) / (2.0_dp * dz)
+                u_at_v = 0.25_dp * (fields%u(i, j-1, k) + fields%u(i+1, j-1, k) + &
+                                    fields%u(i, j, k) + fields%u(i+1, j, k))
+                w_at_v = 0.25_dp * (fields%w(i, j-1, k) + fields%w(i, j, k) + &
+                                    fields%w(i, j-1, k+1) + fields%w(i, j, k+1))
+                val = val + rho_f * (u_at_v * dv_dx + fields%v(i, j, k) * dv_dy + w_at_v * dv_dz) * dvol
              end if
 
              bouss = 1.0_dp
@@ -1248,11 +1442,23 @@ contains
                 cycle
              end if
 
-             if (use_bdf2) then
+             if (use_ssp) then
+                val = fields%rhow_star(i, j, k) * dvol / dt_safe
+             else if (use_bdf2) then
                 val = (2.0_dp * fields%rho_w_old(i, j, k) * fields%w_old(i, j, k) - &
                        0.5_dp * fields%rho_w_nm1(i, j, k) * fields%w_nm1(i, j, k)) * dvol / dt_safe
              else
                 val = (fields%rho_w_old(i, j, k) * fields%w_old(i, j, k)) * dvol / dt_safe
+             end if
+             if (use_newton) then
+                dw_dx = (fields%w(i+1, j, k) - fields%w(i-1, j, k)) / (2.0_dp * dx)
+                dw_dy = (fields%w(i, j+1, k) - fields%w(i, j-1, k)) / (2.0_dp * dy)
+                dw_dz = (fields%w(i, j, k+1) - fields%w(i, j, k-1)) / (2.0_dp * dz)
+                u_at_w = 0.25_dp * (fields%u(i, j, k-1) + fields%u(i+1, j, k-1) + &
+                                    fields%u(i, j, k) + fields%u(i+1, j, k))
+                v_at_w = 0.25_dp * (fields%v(i, j, k-1) + fields%v(i, j+1, k-1) + &
+                                    fields%v(i, j, k) + fields%v(i, j+1, k))
+                val = val + rho_f * (u_at_w * dw_dx + v_at_w * dw_dy + fields%w(i, j, k) * dw_dz) * dvol
              end if
 
              bouss = 1.0_dp
@@ -1290,14 +1496,28 @@ contains
        end do
     end do
 
-    ! 4. RHS p (si MONOLITHIC)
+    ! 4. RHS p (si MONOLITHIC : 0 en incompressible, Éq. 12a Fluids 2024 en compressible)
     if (cfg%solver_type == SOLVER_MONOLITHIC) then
        do k = 1_ip, nz
           do j = 1_ip, ny
              do i = 1_ip, nx
                 dof = dof + 1_ip
                 if (cfg%compressible .and. allocated(fields%chi_T)) then
-                   rhs_vec(dof) = (fields%chi_T(i, j, k) / dt_safe) * dvol * fields%p_old(i, j, k)
+                   val = (fields%chi_T(i, j, k) / dt_safe) * dvol * fields%p_old(i, j, k)
+                   if (cfg%enable_energy) then
+                      cf = merge(min(1.0_dp, max(0.0_dp, fields%C(i, j, k))), 1.0_dp, cfg%enable_two_phase)
+                      b1 = eos_compute_beta_thermal(cfg%eos1_type, fields%p_old(i,j,k), fields%T(i,j,k), &
+                                                    fields%rho(i,j,k), cfg%gamma1, cfg%cv1, cfg%r_gas1, cfg%p_inf1)
+                      if (cfg%enable_two_phase) then
+                         b2 = eos_compute_beta_thermal(cfg%eos2_type, fields%p_old(i,j,k), fields%T(i,j,k), &
+                                                       fields%rho(i,j,k), cfg%gamma2, cfg%cv2, cfg%r_gas2, cfg%p_inf2)
+                      else
+                         b2 = b1
+                      end if
+                      beta_th = cf * b1 + (1.0_dp - cf) * b2
+                      val = val - beta_th * ((fields%T(i, j, k) - fields%T_nm1(i, j, k)) / dt_safe) * dvol
+                   end if
+                   rhs_vec(dof) = val
                 else
                    rhs_vec(dof) = 0.0_dp
                 end if
@@ -1320,20 +1540,25 @@ contains
     real(dp),                  intent(in)    :: dt
 
     integer(ip) :: i, j, k, dof, nx, ny, nz
-    real(dp)    :: dx, dy, dz, ax, ay, az, dvol, dt_safe, c_time
+    real(dp)    :: dx, dy, dz, ax, ay, az, dvol, dt_safe, c_time, visc_el
     real(dp)    :: rho_f, D_t, cW, cE, cS, cN, cB, cF, dw_extra, conv_d, brink, al_m, al_p, aP
+    real(dp)    :: conv_W, conv_E, conv_S, conv_N, conv_B, conv_F
     real(dp)    :: FE, FW, FN, FS, FF, FB, diag_comp, reg_p
-    logical     :: is_al, use_conv, is_wall, is_solid
+    logical     :: is_al, use_conv, use_ssp, is_wall, is_solid
+    real(dp), allocatable :: mg_aW(:,:,:), mg_aE(:,:,:), mg_aS(:,:,:), mg_aN(:,:,:)
+    real(dp), allocatable :: mg_aB(:,:,:), mg_aF(:,:,:), mg_aP(:,:,:)
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
     dx = mesh%dx; dy = mesh%dy; dz = mesh%dz
     ax = dy * dz; ay = dx * dz; az = dx * dy
     dvol     = dx * dy * dz
     dt_safe  = max(1.0e-15_dp, dt)
-    c_time   = merge(1.5_dp, 1.0_dp, cfg%time_scheme == TIME_SCHEME_GEAR .and. fields%has_nm1)
+    use_ssp  = (cfg%compressible .and. cfg%enable_ssp_rk3_momentum)
+    c_time   = merge(1.5_dp, 1.0_dp, (.not. use_ssp) .and. cfg%time_scheme == TIME_SCHEME_GEAR .and. fields%has_nm1)
+    visc_el  = merge(4.0_dp / 3.0_dp, 2.0_dp, cfg%compressible)
     is_al    = (cfg%solver_type == SOLVER_AUGMENTED_LAGRANGIAN .or. &
                 cfg%solver_type == SOLVER_AAL .or. cfg%solver_type == SOLVER_CAAL)
-    use_conv = (cfg%enable_convection .and. cfg%convective_linearization /= CONV_LIN_ADAMS_BASHFORTH)
+    use_conv = (cfg%enable_convection .and. (.not. use_ssp))
 
     this%u_tmp = 1.0_dp; this%v_tmp = 1.0_dp; this%w_tmp = 1.0_dp
 
@@ -1374,8 +1599,8 @@ contains
                 cycle
              end if
 
-             cE = 2.0_dp * fields%mu(i,   j, k) * (ax / dx)
-             cW = 2.0_dp * fields%mu(i-1, j, k) * (ax / dx)
+             cE = visc_el * fields%mu(i,   j, k) * (ax / dx)
+             cW = visc_el * fields%mu(i-1, j, k) * (ax / dx)
              cN = fields%mu_xy(i, j+1, k) * (ay / dy)
              cS = fields%mu_xy(i, j,   k) * (ay / dy)
              cF = fields%mu_xz(i, j, k+1) * (az / dz)
@@ -1400,18 +1625,25 @@ contains
              end if
 
              conv_d = 0.0_dp
+             conv_W = 0.0_dp; conv_E = 0.0_dp; conv_S = 0.0_dp; conv_N = 0.0_dp; conv_B = 0.0_dp; conv_F = 0.0_dp
              if (use_conv) then
-                call compute_u_conv_fluxes_3d(fields, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+                call compute_u_conv_fluxes_3d(fields, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
                 conv_d = rho_f * (max(FE, 0.0_dp) + max(-FW, 0.0_dp) + max(FN, 0.0_dp) + &
                                   max(-FS, 0.0_dp) + max(FF, 0.0_dp) + max(-FB, 0.0_dp))
+                conv_E = rho_f * max(-FE, 0.0_dp)
+                conv_W = rho_f * max(FW,  0.0_dp)
+                conv_N = merge(0.0_dp, rho_f * max(-FN, 0.0_dp), j == ny   .and. mesh%is_boundary_top)
+                conv_S = merge(0.0_dp, rho_f * max(FS,  0.0_dp), j == 1_ip .and. mesh%is_boundary_bottom)
+                conv_F = merge(0.0_dp, rho_f * max(-FF, 0.0_dp), k == nz   .and. mesh%is_boundary_front)
+                conv_B = merge(0.0_dp, rho_f * max(FB,  0.0_dp), k == 1_ip .and. mesh%is_boundary_back)
              end if
              brink = get_u_brinkman_coeff_3d(mesh, cfg, fields, i, j, k, dvol)
              al_p  = merge(merge(fields%r_aal(i,   j, k), cfg%r_al, cfg%adaptative_al) * (ax / dx), 0.0_dp, is_al)
              al_m  = merge(merge(fields%r_aal(i-1, j, k), cfg%r_al, cfg%adaptative_al) * (ax / dx), 0.0_dp, is_al)
 
-             this%u_aW(i,j,k) = cW + al_m; this%u_aE(i,j,k) = cE + al_p
-             this%u_aS(i,j,k) = cS;        this%u_aN(i,j,k) = cN
-             this%u_aB(i,j,k) = cB;        this%u_aF(i,j,k) = cF
+             this%u_aW(i,j,k) = cW + conv_W + al_m; this%u_aE(i,j,k) = cE + conv_E + al_p
+             this%u_aS(i,j,k) = cS + conv_S;        this%u_aN(i,j,k) = cN + conv_N
+             this%u_aB(i,j,k) = cB + conv_B;        this%u_aF(i,j,k) = cF + conv_F
              aP = D_t + dw_extra + conv_d + brink + cW + cE + cS + cN + cB + cF + al_m + al_p
              this%u_aP(i,j,k) = max(1.0e-15_dp, aP)
              this%diag_u(dof) = this%u_aP(i,j,k)
@@ -1460,8 +1692,8 @@ contains
 
              cE = fields%mu_xy(i+1, j, k) * (ax / dx)
              cW = fields%mu_xy(i,   j, k) * (ax / dx)
-             cN = 2.0_dp * fields%mu(i, j,   k) * (ay / dy)
-             cS = 2.0_dp * fields%mu(i, j-1, k) * (ay / dy)
+             cN = visc_el * fields%mu(i, j,   k) * (ay / dy)
+             cS = visc_el * fields%mu(i, j-1, k) * (ay / dy)
              cF = fields%mu_yz(i, j, k+1) * (az / dz)
              cB = fields%mu_yz(i, j, k)   * (az / dz)
 
@@ -1484,18 +1716,25 @@ contains
              end if
 
              conv_d = 0.0_dp
+             conv_W = 0.0_dp; conv_E = 0.0_dp; conv_S = 0.0_dp; conv_N = 0.0_dp; conv_B = 0.0_dp; conv_F = 0.0_dp
              if (use_conv) then
-                call compute_v_conv_fluxes_3d(fields, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+                call compute_v_conv_fluxes_3d(fields, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
                 conv_d = rho_f * (max(FE, 0.0_dp) + max(-FW, 0.0_dp) + max(FN, 0.0_dp) + &
                                   max(-FS, 0.0_dp) + max(FF, 0.0_dp) + max(-FB, 0.0_dp))
+                conv_E = merge(0.0_dp, rho_f * max(-FE, 0.0_dp), i == nx   .and. mesh%is_boundary_right)
+                conv_W = merge(0.0_dp, rho_f * max(FW,  0.0_dp), i == 1_ip .and. mesh%is_boundary_left)
+                conv_N = rho_f * max(-FN, 0.0_dp)
+                conv_S = rho_f * max(FS,  0.0_dp)
+                conv_F = merge(0.0_dp, rho_f * max(-FF, 0.0_dp), k == nz   .and. mesh%is_boundary_front)
+                conv_B = merge(0.0_dp, rho_f * max(FB,  0.0_dp), k == 1_ip .and. mesh%is_boundary_back)
              end if
              brink = get_v_brinkman_coeff_3d(mesh, cfg, fields, i, j, k, dvol)
              al_p  = merge(merge(fields%r_aal(i, j,   k), cfg%r_al, cfg%adaptative_al) * (ay / dy), 0.0_dp, is_al)
              al_m  = merge(merge(fields%r_aal(i, j-1, k), cfg%r_al, cfg%adaptative_al) * (ay / dy), 0.0_dp, is_al)
 
-             this%v_aW(i,j,k) = cW;        this%v_aE(i,j,k) = cE
-             this%v_aS(i,j,k) = cS + al_m; this%v_aN(i,j,k) = cN + al_p
-             this%v_aB(i,j,k) = cB;        this%v_aF(i,j,k) = cF
+             this%v_aW(i,j,k) = cW + conv_W;        this%v_aE(i,j,k) = cE + conv_E
+             this%v_aS(i,j,k) = cS + conv_S + al_m; this%v_aN(i,j,k) = cN + conv_N + al_p
+             this%v_aB(i,j,k) = cB + conv_B;        this%v_aF(i,j,k) = cF + conv_F
              aP = D_t + dw_extra + conv_d + brink + cW + cE + cS + cN + cB + cF + al_m + al_p
              this%v_aP(i,j,k) = max(1.0e-15_dp, aP)
              this%diag_v(dof) = this%v_aP(i,j,k)
@@ -1546,8 +1785,8 @@ contains
              cW = fields%mu_xz(i,   j, k) * (ax / dx)
              cN = fields%mu_yz(i, j+1, k) * (ay / dy)
              cS = fields%mu_yz(i, j,   k) * (ay / dy)
-             cF = 2.0_dp * fields%mu(i, j, k)   * (az / dz)
-             cB = 2.0_dp * fields%mu(i, j, k-1) * (az / dz)
+             cF = visc_el * fields%mu(i, j, k)   * (az / dz)
+             cB = visc_el * fields%mu(i, j, k-1) * (az / dz)
 
              dw_extra = 0.0_dp
              if (i == 1_ip .and. mesh%is_boundary_left) then
@@ -1568,18 +1807,25 @@ contains
              end if
 
              conv_d = 0.0_dp
+             conv_W = 0.0_dp; conv_E = 0.0_dp; conv_S = 0.0_dp; conv_N = 0.0_dp; conv_B = 0.0_dp; conv_F = 0.0_dp
              if (use_conv) then
-                call compute_w_conv_fluxes_3d(fields, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
+                call compute_w_conv_fluxes_3d(fields, cfg, i, j, k, ax, ay, az, FE, FW, FN, FS, FF, FB)
                 conv_d = rho_f * (max(FE, 0.0_dp) + max(-FW, 0.0_dp) + max(FN, 0.0_dp) + &
                                   max(-FS, 0.0_dp) + max(FF, 0.0_dp) + max(-FB, 0.0_dp))
+                conv_E = merge(0.0_dp, rho_f * max(-FE, 0.0_dp), i == nx   .and. mesh%is_boundary_right)
+                conv_W = merge(0.0_dp, rho_f * max(FW,  0.0_dp), i == 1_ip .and. mesh%is_boundary_left)
+                conv_N = merge(0.0_dp, rho_f * max(-FN, 0.0_dp), j == ny   .and. mesh%is_boundary_top)
+                conv_S = merge(0.0_dp, rho_f * max(FS,  0.0_dp), j == 1_ip .and. mesh%is_boundary_bottom)
+                conv_F = rho_f * max(-FF, 0.0_dp)
+                conv_B = rho_f * max(FB,  0.0_dp)
              end if
              brink = get_w_brinkman_coeff_3d(mesh, cfg, fields, i, j, k, dvol)
              al_p  = merge(merge(fields%r_aal(i, j, k),   cfg%r_al, cfg%adaptative_al) * (az / dz), 0.0_dp, is_al)
              al_m  = merge(merge(fields%r_aal(i, j, k-1), cfg%r_al, cfg%adaptative_al) * (az / dz), 0.0_dp, is_al)
 
-             this%w_aW(i,j,k) = cW;        this%w_aE(i,j,k) = cE
-             this%w_aS(i,j,k) = cS;        this%w_aN(i,j,k) = cN
-             this%w_aB(i,j,k) = cB + al_m; this%w_aF(i,j,k) = cF + al_p
+             this%w_aW(i,j,k) = cW + conv_W;        this%w_aE(i,j,k) = cE + conv_E
+             this%w_aS(i,j,k) = cS + conv_S;        this%w_aN(i,j,k) = cN + conv_N
+             this%w_aB(i,j,k) = cB + conv_B + al_m; this%w_aF(i,j,k) = cF + conv_F + al_p
              aP = D_t + dw_extra + conv_d + brink + cW + cE + cS + cN + cB + cF + al_m + al_p
              this%w_aP(i,j,k) = max(1.0e-15_dp, aP)
              this%diag_w(dof) = this%w_aP(i,j,k)
@@ -1589,11 +1835,14 @@ contains
     end do
     call sync_w_3d(mesh, this%w_tmp, this%halos)
 
-    ! 4. Complément de Schur 7-points (MONOLITHIC) + mise à jour GMG 3D
+    ! 4. Complément de Schur 7-points + Laplacien PCD A_p^(1/rho) + 4 Multigrilles GMG 3D
     if (cfg%solver_type == SOLVER_MONOLITHIC) then
        this%schur_aW = 0.0_dp; this%schur_aE = 0.0_dp
        this%schur_aS = 0.0_dp; this%schur_aN = 0.0_dp
        this%schur_aB = 0.0_dp; this%schur_aF = 0.0_dp
+       this%pcd_aW   = 0.0_dp; this%pcd_aE   = 0.0_dp
+       this%pcd_aS   = 0.0_dp; this%pcd_aN   = 0.0_dp
+       this%pcd_aB   = 0.0_dp; this%pcd_aF   = 0.0_dp
 
        dof = 0_ip
        do k = 1_ip, nz
@@ -1605,37 +1854,55 @@ contains
                            (cfg%bc_left%btype == BC_DIRICHLET .or. cfg%bc_left%btype == BC_FREESLIP)) .or. &
                           (is_u_face_in_obstacle_3d(mesh, cfg, i, j, k) .and. &
                            get_u_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
-                if (.not. is_wall) this%schur_aW(i, j, k) = (ax * ax) / max(1.0e-30_dp, this%u_tmp(i, j, k))
+                if (.not. is_wall) then
+                   this%schur_aW(i, j, k) = (ax * ax) / max(1.0e-30_dp, this%u_tmp(i, j, k))
+                   this%pcd_aW(i, j, k)   = (ax / dx) / max(1.0e-12_dp, fields%rho_u(i, j, k))
+                end if
 
                 is_wall = (i == nx .and. mesh%is_boundary_right .and. &
                            (cfg%bc_right%btype == BC_DIRICHLET .or. cfg%bc_right%btype == BC_FREESLIP)) .or. &
                           (is_u_face_in_obstacle_3d(mesh, cfg, i+1, j, k) .and. &
                            get_u_obstacle_perm_3d(mesh, cfg, i+1, j, k) <= 1.0e-12_dp)
-                if (.not. is_wall) this%schur_aE(i, j, k) = (ax * ax) / max(1.0e-30_dp, this%u_tmp(i+1, j, k))
+                if (.not. is_wall) then
+                   this%schur_aE(i, j, k) = (ax * ax) / max(1.0e-30_dp, this%u_tmp(i+1, j, k))
+                   this%pcd_aE(i, j, k)   = (ax / dx) / max(1.0e-12_dp, fields%rho_u(i+1, j, k))
+                end if
 
                 is_wall = (j == 1_ip .and. mesh%is_boundary_bottom .and. &
                            (cfg%bc_bottom%btype == BC_DIRICHLET .or. cfg%bc_bottom%btype == BC_FREESLIP)) .or. &
                           (is_v_face_in_obstacle_3d(mesh, cfg, i, j, k) .and. &
                            get_v_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
-                if (.not. is_wall) this%schur_aS(i, j, k) = (ay * ay) / max(1.0e-30_dp, this%v_tmp(i, j, k))
+                if (.not. is_wall) then
+                   this%schur_aS(i, j, k) = (ay * ay) / max(1.0e-30_dp, this%v_tmp(i, j, k))
+                   this%pcd_aS(i, j, k)   = (ay / dy) / max(1.0e-12_dp, fields%rho_v(i, j, k))
+                end if
 
                 is_wall = (j == ny .and. mesh%is_boundary_top .and. &
                            (cfg%bc_top%btype == BC_DIRICHLET .or. cfg%bc_top%btype == BC_FREESLIP)) .or. &
                           (is_v_face_in_obstacle_3d(mesh, cfg, i, j+1, k) .and. &
                            get_v_obstacle_perm_3d(mesh, cfg, i, j+1, k) <= 1.0e-12_dp)
-                if (.not. is_wall) this%schur_aN(i, j, k) = (ay * ay) / max(1.0e-30_dp, this%v_tmp(i, j+1, k))
+                if (.not. is_wall) then
+                   this%schur_aN(i, j, k) = (ay * ay) / max(1.0e-30_dp, this%v_tmp(i, j+1, k))
+                   this%pcd_aN(i, j, k)   = (ay / dy) / max(1.0e-12_dp, fields%rho_v(i, j+1, k))
+                end if
 
                 is_wall = (k == 1_ip .and. mesh%is_boundary_back .and. &
                            (cfg%bc_back%btype == BC_DIRICHLET .or. cfg%bc_back%btype == BC_FREESLIP)) .or. &
                           (is_w_face_in_obstacle_3d(mesh, cfg, i, j, k) .and. &
                            get_w_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
-                if (.not. is_wall) this%schur_aB(i, j, k) = (az * az) / max(1.0e-30_dp, this%w_tmp(i, j, k))
+                if (.not. is_wall) then
+                   this%schur_aB(i, j, k) = (az * az) / max(1.0e-30_dp, this%w_tmp(i, j, k))
+                   this%pcd_aB(i, j, k)   = (az / dz) / max(1.0e-12_dp, fields%rho_w(i, j, k))
+                end if
 
                 is_wall = (k == nz .and. mesh%is_boundary_front .and. &
                            (cfg%bc_front%btype == BC_DIRICHLET .or. cfg%bc_front%btype == BC_FREESLIP)) .or. &
                           (is_w_face_in_obstacle_3d(mesh, cfg, i, j, k+1) .and. &
                            get_w_obstacle_perm_3d(mesh, cfg, i, j, k+1) <= 1.0e-12_dp)
-                if (.not. is_wall) this%schur_aF(i, j, k) = (az * az) / max(1.0e-30_dp, this%w_tmp(i, j, k+1))
+                if (.not. is_wall) then
+                   this%schur_aF(i, j, k) = (az * az) / max(1.0e-30_dp, this%w_tmp(i, j, k+1))
+                   this%pcd_aF(i, j, k)   = (az / dz) / max(1.0e-12_dp, fields%rho_w(i, j, k+1))
+                end if
 
                 diag_comp = 0.0_dp
                 if (cfg%compressible .and. allocated(fields%chi_T)) then
@@ -1647,6 +1914,9 @@ contains
                 this%schur_aP(i, j, k) = this%schur_aW(i, j, k) + this%schur_aE(i, j, k) + &
                                          this%schur_aS(i, j, k) + this%schur_aN(i, j, k) + &
                                          this%schur_aB(i, j, k) + this%schur_aF(i, j, k) + diag_comp + reg_p
+                this%pcd_aP(i, j, k)   = this%pcd_aW(i, j, k) + this%pcd_aE(i, j, k) + &
+                                         this%pcd_aS(i, j, k) + this%pcd_aN(i, j, k) + &
+                                         this%pcd_aB(i, j, k) + this%pcd_aF(i, j, k) + max(1.0e-12_dp * dvol, reg_p)
                 this%diag_p(dof) = this%schur_aP(i, j, k)
              end do
           end do
@@ -1656,8 +1926,192 @@ contains
           call mg_update_operator_3d(this%schur_mg, this%schur_aW, this%schur_aE, &
                                      this%schur_aS, this%schur_aN, this%schur_aB, this%schur_aF, this%schur_aP)
        end if
+       if (this%pcd_mg%is_init) then
+          call mg_update_operator_3d(this%pcd_mg, this%pcd_aW, this%pcd_aE, &
+                                     this%pcd_aS, this%pcd_aN, this%pcd_aB, this%pcd_aF, this%pcd_aP)
+       end if
+
+       ! Mise à jour des 3 Multigrilles vitesse Fu, Fv, Fw (El Ouafa C&F 2023 §2.3.2 & §3.1)
+       if (this%u_mg%is_init .and. this%v_mg%is_init .and. this%w_mg%is_init) then
+          allocate(mg_aW(nx,ny,nz), mg_aE(nx,ny,nz), mg_aS(nx,ny,nz), mg_aN(nx,ny,nz))
+          allocate(mg_aB(nx,ny,nz), mg_aF(nx,ny,nz), mg_aP(nx,ny,nz))
+
+          mg_aW = this%u_aW(1:nx, 1:ny, 1:nz); mg_aE = this%u_aE(1:nx, 1:ny, 1:nz)
+          mg_aS = this%u_aS(1:nx, 1:ny, 1:nz); mg_aN = this%u_aN(1:nx, 1:ny, 1:nz)
+          mg_aB = this%u_aB(1:nx, 1:ny, 1:nz); mg_aF = this%u_aF(1:nx, 1:ny, 1:nz)
+          mg_aP = this%u_aP(1:nx, 1:ny, 1:nz)
+          if (mesh%is_boundary_right) then
+             if (cfg%bc_right%btype == BC_NEUMANN) then
+                mg_aP(nx, :, :) = max(1.0e-15_dp, mg_aP(nx, :, :) - mg_aE(nx, :, :))
+             end if
+             mg_aE(nx, :, :) = 0.0_dp
+          end if
+          call mg_update_operator_3d(this%u_mg, mg_aW, mg_aE, mg_aS, mg_aN, mg_aB, mg_aF, mg_aP)
+
+          mg_aW = this%v_aW(1:nx, 1:ny, 1:nz); mg_aE = this%v_aE(1:nx, 1:ny, 1:nz)
+          mg_aS = this%v_aS(1:nx, 1:ny, 1:nz); mg_aN = this%v_aN(1:nx, 1:ny, 1:nz)
+          mg_aB = this%v_aB(1:nx, 1:ny, 1:nz); mg_aF = this%v_aF(1:nx, 1:ny, 1:nz)
+          mg_aP = this%v_aP(1:nx, 1:ny, 1:nz)
+          if (mesh%is_boundary_top) then
+             if (cfg%bc_top%btype == BC_NEUMANN) then
+                mg_aP(:, ny, :) = max(1.0e-15_dp, mg_aP(:, ny, :) - mg_aN(:, ny, :))
+             end if
+             mg_aN(:, ny, :) = 0.0_dp
+          end if
+          call mg_update_operator_3d(this%v_mg, mg_aW, mg_aE, mg_aS, mg_aN, mg_aB, mg_aF, mg_aP)
+
+          mg_aW = this%w_aW(1:nx, 1:ny, 1:nz); mg_aE = this%w_aE(1:nx, 1:ny, 1:nz)
+          mg_aS = this%w_aS(1:nx, 1:ny, 1:nz); mg_aN = this%w_aN(1:nx, 1:ny, 1:nz)
+          mg_aB = this%w_aB(1:nx, 1:ny, 1:nz); mg_aF = this%w_aF(1:nx, 1:ny, 1:nz)
+          mg_aP = this%w_aP(1:nx, 1:ny, 1:nz)
+          if (mesh%is_boundary_front) then
+             if (cfg%bc_front%btype == BC_NEUMANN) then
+                mg_aP(:, :, nz) = max(1.0e-15_dp, mg_aP(:, :, nz) - mg_aF(:, :, nz))
+             end if
+             mg_aF(:, :, nz) = 0.0_dp
+          end if
+          call mg_update_operator_3d(this%w_mg, mg_aW, mg_aE, mg_aS, mg_aN, mg_aB, mg_aF, mg_aP)
+       end if
     end if
   end subroutine ns_assemble_precond_blocks_3d
+
+  !=============================================================================
+  ! Opérateurs matrix-free des blocs visqueux croisés (El Ouafa C&F 2023 Alg.2)
+  ! Soustraient F_vw*r_w, F_uw*r_w et F_uv*r_v lors de la remontée Block GS 3D.
+  !=============================================================================
+  subroutine apply_Fvw_3d(mesh, cfg, fields, rw, rhs_v)
+    type(mesh_3d_t),        intent(in)    :: mesh
+    type(config_t),         intent(in)    :: cfg
+    type(flow_fields_3d_t), intent(in)    :: fields
+    real(dp),               intent(in)    :: rw(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
+    real(dp),               intent(inout) :: rhs_v(:, :, :)
+    integer(ip) :: i, j, k, nx, ny, nz, v_ny
+    real(dp)    :: dy, dz, ay, az, tf, tb, c_term
+    logical     :: is_wall
+
+    nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
+    v_ny = size(rhs_v, 2)
+    dy = mesh%dy; dz = mesh%dz; ay = mesh%dx * dz; az = mesh%dx * dy
+    do k = 1_ip, nz
+       do j = 1_ip, v_ny
+          do i = 1_ip, nx
+             is_wall = (j == 1_ip .and. mesh%is_boundary_bottom) .or. &
+                       (j == v_ny .and. mesh%is_boundary_top) .or. &
+                       (is_v_face_in_obstacle_3d(mesh, cfg, i, j, k) .and. &
+                        get_v_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
+             if (is_wall) cycle
+             tf = fields%mu_yz(i, j, k+1) * (rw(i, j, k+1) - rw(i, j-1, k+1)) / dy
+             tb = fields%mu_yz(i, j, k)   * (rw(i, j, k)   - rw(i, j-1, k))   / dy
+             c_term = -(tf - tb) * az
+             if (cfg%compressible) then
+                c_term = c_term + (2.0_dp / 3.0_dp) * ay * ( &
+                     fields%mu(i, j,   k) * (rw(i, j,   k+1) - rw(i, j,   k)) / dz - &
+                     fields%mu(i, j-1, k) * (rw(i, j-1, k+1) - rw(i, j-1, k)) / dz )
+             end if
+             rhs_v(i, j, k) = rhs_v(i, j, k) - c_term
+          end do
+       end do
+    end do
+  end subroutine apply_Fvw_3d
+
+  subroutine apply_Fuw_3d(mesh, cfg, fields, rw, rhs_u)
+    type(mesh_3d_t),        intent(in)    :: mesh
+    type(config_t),         intent(in)    :: cfg
+    type(flow_fields_3d_t), intent(in)    :: fields
+    real(dp),               intent(in)    :: rw(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
+    real(dp),               intent(inout) :: rhs_u(:, :, :)
+    integer(ip) :: i, j, k, nx, ny, nz, u_nx
+    real(dp)    :: dx, dz, ax, az, tf, tb, c_term
+    logical     :: is_wall
+
+    nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
+    u_nx = size(rhs_u, 1)
+    dx = mesh%dx; dz = mesh%dz; ax = mesh%dy * dz; az = dx * mesh%dy
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          do i = 1_ip, u_nx
+             is_wall = (i == 1_ip .and. mesh%is_boundary_left) .or. &
+                       (i == u_nx .and. mesh%is_boundary_right) .or. &
+                       (is_u_face_in_obstacle_3d(mesh, cfg, i, j, k) .and. &
+                        get_u_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
+             if (is_wall) cycle
+             tf = fields%mu_xz(i, j, k+1) * (rw(i, j, k+1) - rw(i-1, j, k+1)) / dx
+             tb = fields%mu_xz(i, j, k)   * (rw(i, j, k)   - rw(i-1, j, k))   / dx
+             c_term = -(tf - tb) * az
+             if (cfg%compressible) then
+                c_term = c_term + (2.0_dp / 3.0_dp) * ax * ( &
+                     fields%mu(i,   j, k) * (rw(i,   j, k+1) - rw(i,   j, k)) / dz - &
+                     fields%mu(i-1, j, k) * (rw(i-1, j, k+1) - rw(i-1, j, k)) / dz )
+             end if
+             rhs_u(i, j, k) = rhs_u(i, j, k) - c_term
+          end do
+       end do
+    end do
+  end subroutine apply_Fuw_3d
+
+  subroutine apply_Fuv_3d(mesh, cfg, fields, rv, rhs_u)
+    type(mesh_3d_t),        intent(in)    :: mesh
+    type(config_t),         intent(in)    :: cfg
+    type(flow_fields_3d_t), intent(in)    :: fields
+    real(dp),               intent(in)    :: rv(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
+    real(dp),               intent(inout) :: rhs_u(:, :, :)
+    integer(ip) :: i, j, k, nx, ny, nz, u_nx
+    real(dp)    :: dx, dy, ax, ay, tn, ts, c_term
+    logical     :: is_wall
+
+    nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
+    u_nx = size(rhs_u, 1)
+    dx = mesh%dx; dy = mesh%dy; ax = dy * mesh%dz; ay = dx * mesh%dz
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          do i = 1_ip, u_nx
+             is_wall = (i == 1_ip .and. mesh%is_boundary_left) .or. &
+                       (i == u_nx .and. mesh%is_boundary_right) .or. &
+                       (is_u_face_in_obstacle_3d(mesh, cfg, i, j, k) .and. &
+                        get_u_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
+             if (is_wall) cycle
+             tn = fields%mu_xy(i, j+1, k) * (rv(i, j+1, k) - rv(i-1, j+1, k)) / dx
+             ts = fields%mu_xy(i, j,   k) * (rv(i, j,   k) - rv(i-1, j,   k)) / dx
+             c_term = -(tn - ts) * ay
+             if (cfg%compressible) then
+                c_term = c_term + (2.0_dp / 3.0_dp) * ax * ( &
+                     fields%mu(i,   j, k) * (rv(i,   j+1, k) - rv(i,   j, k)) / dy - &
+                     fields%mu(i-1, j, k) * (rv(i-1, j+1, k) - rv(i-1, j, k)) / dy )
+             end if
+             rhs_u(i, j, k) = rhs_u(i, j, k) - c_term
+          end do
+       end do
+    end do
+  end subroutine apply_Fuv_3d
+
+  !=============================================================================
+  ! Opérateur convectif scalaire dans l'espace de pression N_p^(1) (El Ouafa
+  ! C&F 2023 Éq. 21c) : N_p(phi) = int_{Omega_p} div(u * phi) dV
+  !=============================================================================
+  subroutine apply_Np_3d(mesh, fields, phi, np_out)
+    type(mesh_3d_t),        intent(in)  :: mesh
+    type(flow_fields_3d_t), intent(in)  :: fields
+    real(dp),               intent(in)  :: phi(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
+    real(dp),               intent(out) :: np_out(1:mesh%nx_local, 1:mesh%ny_local, 1:mesh%nz_local)
+    integer(ip) :: i, j, k, nx, ny, nz
+    real(dp)    :: ax, ay, az, fe, fw, fn, fs, ff, fb
+
+    nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
+    ax = mesh%dy * mesh%dz; ay = mesh%dx * mesh%dz; az = mesh%dx * mesh%dy
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          do i = 1_ip, nx
+             fe = (max(fields%u(i+1,j,k), 0.0_dp)*phi(i,j,k) + min(fields%u(i+1,j,k), 0.0_dp)*phi(i+1,j,k)) * ax
+             fw = (max(fields%u(i,  j,k), 0.0_dp)*phi(i-1,j,k) + min(fields%u(i,j,k), 0.0_dp)*phi(i,  j,k)) * ax
+             fn = (max(fields%v(i,j+1,k), 0.0_dp)*phi(i,j,k) + min(fields%v(i,j+1,k), 0.0_dp)*phi(i,j+1,k)) * ay
+             fs = (max(fields%v(i,j,  k), 0.0_dp)*phi(i,j-1,k) + min(fields%v(i,j,k), 0.0_dp)*phi(i,j,  k)) * ay
+             ff = (max(fields%w(i,j,k+1), 0.0_dp)*phi(i,j,k) + min(fields%w(i,j,k+1), 0.0_dp)*phi(i,j,k+1)) * az
+             fb = (max(fields%w(i,j,k),   0.0_dp)*phi(i,j,k-1) + min(fields%w(i,j,k), 0.0_dp)*phi(i,j,k))   * az
+             np_out(i, j, k) = (fe - fw) + (fn - fs) + (ff - fb)
+          end do
+       end do
+    end do
+  end subroutine apply_Np_3d
 
   !=============================================================================
   ! Lagrangien Augmenté Adaptatif 3D (Vincent et al. 2004 / El Ouafa et al. 2024)

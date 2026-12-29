@@ -23,6 +23,9 @@ module module_simulation_3d
   use module_interface_vof_3d, only: set_initial_conditions_vof_3d, advect_vof_3d, &
                                      update_physical_properties_3d, compute_curvature_and_csf_3d, &
                                      write_vof_markers_vtk_3d, free_vof_markers_3d
+  use module_compressible_3d,  only: comp3d_init_fields, comp3d_update_thermo_properties, &
+                                     comp3d_step_ssp_rk3_inertial, comp3d_update_total_energy, &
+                                     comp3d_update_density_from_eos
   use module_scalar_vsm_3d,    only: scalar_vsm_3d_t, vsm3d_init_scalar_ic, vsm3d_init_sediment_ic, &
                                      vsm3d_step_scalar, vsm3d_step_sediment, vsm3d_free
   use module_turbulence_3d,    only: update_turbulence_viscosity_3d
@@ -116,6 +119,10 @@ contains
        if (cfg%turbulence%enabled) call update_turbulence_viscosity_3d(this%fields, this%mesh, this%config)
        call compute_face_densities_3d(this%fields, this%mesh)
        call compute_edge_viscosities_3d(this%fields, this%mesh)
+    end if
+    if (cfg%compressible) then
+       call comp3d_init_fields(this%fields, this%mesh, this%config)
+       call compute_face_densities_3d(this%fields, this%mesh)
     end if
     call apply_velocity_bc_3d(this%fields, this%mesh, this%config)
     call apply_thermal_bc_3d(this%fields, this%mesh, this%config)
@@ -352,13 +359,29 @@ contains
     this%fields%p_old = this%fields%p; this%fields%T_old = this%fields%T; this%fields%rho_old = this%fields%rho
     this%fields%rho_u_old = this%fields%rho_u; this%fields%rho_v_old = this%fields%rho_v; this%fields%rho_w_old = this%fields%rho_w
 
+    ! Étape 1 (El Ouafa Fluids 2024 Éq. 7) : Advection inertielle SSP-RK3 (rho, rho*v, rho*e)
+    if (this%config%compressible .and. this%config%enable_ssp_rk3_momentum) then
+       call comp3d_step_ssp_rk3_inertial(this%fields, this%mesh, this%config, dt)
+    end if
+
     if (this%config%enable_two_phase) then
        call advect_vof_3d(this%fields, this%mesh, this%config, dt)
-       call update_physical_properties_3d(this%fields, this%mesh, this%config)
+       if (this%config%compressible .and. this%config%enable_ssp_rk3_momentum) then
+          ! En compressible SSP-RK3 (Fluids 2024 Étape 3) : rho = rho^star, on met à jour mu & chi_T
+          this%fields%mu = this%fields%C * this%config%mu1 + (1.0_dp - this%fields%C) * this%config%mu2
+       else
+          call update_physical_properties_3d(this%fields, this%mesh, this%config)
+       end if
        call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
     else
-       this%fields%rho = this%config%rho1
-       this%fields%mu  = this%config%mu1
+       if (.not. this%config%compressible) then
+          this%fields%rho = this%config%rho1
+       end if
+       this%fields%mu = this%config%mu1
+    end if
+
+    if (this%config%compressible) then
+       call comp3d_update_thermo_properties(this%fields, this%mesh, this%config)
     end if
 
     ! Couplage sédiments (densité complète / viscosité Krieger-Dougherty)
@@ -451,7 +474,15 @@ contains
        end do
     end select
 
-    if (this%config%enable_energy) then
+    ! Étape 7 Compressible (El Ouafa Fluids 2024 Éq. 13) ou Énergie Boussinesq Incompressible
+    if (this%config%compressible) then
+       if (this%config%enable_ssp_rk3_momentum .and. this%config%enable_energy) then
+          call comp3d_update_total_energy(this%fields, this%mesh, this%config, dt)
+       else if (.not. this%config%enable_ssp_rk3_momentum) then
+          call comp3d_update_density_from_eos(this%fields, this%mesh, this%config)
+       end if
+       call comp3d_update_thermo_properties(this%fields, this%mesh, this%config)
+    else if (this%config%enable_energy) then
        call this%ns_solver%solve_energy(this%mesh, this%config, this%fields, dt)
        this%fields%mean_nusselt = this%ns_solver%compute_mean_nusselt_hot_wall(this%mesh, this%config, this%fields)
     end if

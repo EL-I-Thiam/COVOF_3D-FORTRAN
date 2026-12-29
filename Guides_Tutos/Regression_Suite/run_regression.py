@@ -121,7 +121,7 @@ def load_pvtr_file(pvtr_path: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
     p_g = [0.0] * n_tot
     t_g = [0.0] * n_tot
     mask_g = [0] * n_tot
-    opt_names = ("Scalar_Phi", "Scalar_S", "TurbulentViscosity", "Biofilm_B")
+    opt_names = ("Density", "Scalar_Phi", "Scalar_S", "TurbulentViscosity", "Biofilm_B")
     opt_g: Dict[str, Optional[List[float]]] = {k: None for k in opt_names}
     dx = dy = dz = 0.0
     n_pieces = 0
@@ -617,6 +617,41 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
             if max_b > params["b_ceiling"] + 1.0e-5 or min(b_arr) < -1.0e-12:
                 reasons.append(f"Bornitude Biofilm_B violee: [{min(b_arr):.3e}, {max_b:.5f}]")
 
+    elif check == "sod_shock_3d":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        dx = field_data["dx"]
+        p_arr = field_data["p"]
+        u_arr = field_data["u"]
+        rho_arr = field_data["Density"]
+        m_num = sum(rho_arr) / len(rho_arr)
+        m_ex = 0.5 * (1.0 + 0.125)
+        rel_dm = abs(m_num - m_ex) / m_ex
+        p_s = u_s = 0.0
+        cnt = 0
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
+                    xc = (i + 0.5) * dx
+                    if 0.54 <= xc <= 0.62:
+                        idx = _idx(i, j, k, nx, ny)
+                        p_s += p_arr[idx]
+                        u_s += u_arr[idx]
+                        cnt += 1
+        p_star = p_s / max(1, cnt)
+        u_star = u_s / max(1, cnt)
+        err_p = abs(p_star - params["p_star_ref"]) / params["p_star_ref"]
+        err_u = abs(u_star - params["u_star_ref"]) / params["u_star_ref"]
+        metrics["sod_p_star"] = p_star
+        metrics["sod_u_star"] = u_star
+        metrics["sod_rel_dm"] = rel_dm
+        if rel_dm > params["max_rel_dm"]:
+            reasons.append(f"sod_rel_dm={rel_dm:.3e} > {params['max_rel_dm']:.3e}")
+        if err_p > params["max_rel_err"]:
+            reasons.append(f"sod_p_star={p_star:.4f} (ecart {100.0*err_p:.1f}% > {100.0*params['max_rel_err']:.1f}%)")
+        if err_u > params["max_rel_err"]:
+            reasons.append(f"sod_u_star={u_star:.4f} (ecart {100.0*err_u:.1f}% > {100.0*params['max_rel_err']:.1f}%)")
+
     return len(reasons) == 0, metrics, reasons
 
 
@@ -630,7 +665,8 @@ def check_baseline_drift(
     drifts: List[str] = []
     ref = baseline[case_id]
     for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt",
-                "rel_l1_vof", "laplace_dp", "rel_l2_phi", "s_strat_ratio", "max_mu_t", "bio_phi_ratio"):
+                "rel_l1_vof", "laplace_dp", "rel_l2_phi", "s_strat_ratio", "max_mu_t", "bio_phi_ratio",
+                "sod_p_star", "sod_u_star"):
         if key in metrics and key in ref:
             v_cur = metrics[key]
             v_ref = ref[key]
@@ -695,6 +731,8 @@ def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool,
             parts.append(f"max_mut={m['max_mu_t']:.2e}")
         if "bio_phi_ratio" in m:
             parts.append(f"u_bio/u={m['bio_vel_ratio']:.3f}, phi_b/t={m['bio_phi_ratio']:.3f}, maxB={m['bio_max_B']:.3f}")
+        if "sod_p_star" in m:
+            parts.append(f"p*={m['sod_p_star']:.4f}, u*={m['sod_u_star']:.4f}, |dM|/M0={m['sod_rel_dm']:.2e}")
         if "parity_max_diff" in m:
             parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
         parts.append(f"div={m.get('max_div', 0.0):.2e}")
@@ -789,7 +827,7 @@ def main() -> int:
                     tol_p = float(case["params"].get("parity_tol", 1.0e-8))
                     max_diff = 0.0
                     for k in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l1_vof", "rel_dv",
-                              "laplace_dp", "u_parasitic", "rel_l2_phi", "peak_phi"):
+                              "laplace_dp", "u_parasitic", "rel_l2_phi", "peak_phi", "sod_p_star", "sod_u_star"):
                         if k in metrics and k in m1:
                             max_diff = max(max_diff, abs(metrics[k] - m1[k]))
                     if case["check"] == "leveque_vortex_3d":
