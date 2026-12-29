@@ -15,7 +15,7 @@
 | **S1** | **T5** | Confrontation des solveurs, préconditionneurs & temps de calcul jusqu'à $64^3$ | `bench_j5_solvers_3d` | ✅ Disponible |
 | **S2** | **T6** | Advection VOF 3D PLIC analytique : vortex cisaillé de LeVeque & sphère de Zalesak | `R07` | ✅ Disponible |
 | **S2** | **T7** | Goutte statique 3D (équilibre de Laplace & courants parasites CSF + Height-Function) | `R08` | ✅ Disponible |
-| **S2** | **T8** | Marqueurs CVI-RK2 3D, rupture de barrage 3D (*Dam-Break*) & bulle ascendante 3D | `R09`, `R10` *(S2-J3/4)* | 🚧 À venir S2-J3/4 |
+| **S2** | **T8** | Marqueurs CVI-RK2 3D, courbure $6\times 6$ & rupture de barrage 3D (*Dam-Break* 833:1) | `R09`, `R10` | ✅ Disponible |
 | **S3** | **T9** | Transport scalaire VSM-CVI 3D & panache sédimentaire de Rouse | `R11` *(S3)* | 🚧 À venir S3 |
 | **S3** | **T10** | Turbulence LES 3D (WALE / Smagorinsky / Vreman) en canal rugueux | `R12` *(S3)* | 🚧 À venir S3 |
 | **S3** | **T11** | Biofilm EPS 3D (perméabilité Kozeny-Carman & contrainte de von Mises) | `R13` *(S3)* | 🚧 À venir S3 |
@@ -367,8 +367,88 @@ mpirun -np 4 ./bin/covof3d_fortran tuto7_laplace_droplet.json
 
 ---
 
-# SEMAINES 2 (J3–J4) à 4 — Sections Réservées (Mises à Jour Pas à Pas)
+## Tutoriel 8 (T8) — Marqueurs CVI 3D (Courbure $6\times 6$) & Rupture de Barrage 3D (Eau/Air 833:1)
 
-- **Semaine 2 J3–J4 (T8)** : Marqueurs CVI-RK2 3D, courbure parabolique locale 3D, rupture de barrage 3D (*Dam-Break*) et bulle ascendante 3D.
+### 1. Objectif pédagogique
+Exploiter la méthode hybride **FC-WY-CVI-Marker 3D** sur deux cas complémentaires :
+1. **Réduction des courants parasites (`R09`)** : comparer l'équilibre de Laplace 3D avec et sans marqueurs CVI + courbure parabolique locale $6\times 6$ (`marker_curvature = true`), et visualiser le nuage VTK `POLYDATA` (`_markers_*.vtk`).
+2. **Rupture de barrage 3D à fort contraste de densité (`R10`)** : simuler l'effondrement gravitaire d'une colonne d'eau dans l'air ($\rho_1/\rho_2 = 1000/1{,}2 \approx 833$) avec `MONOLITHIC + BiCGSTAB2 + BT_SBP_GMG`, `sVOF` Helmholtz et marqueurs CVI-RK2 3D.
+
+### 2. Activation des Marqueurs CVI 3D sur la goutte de Laplace (`R09`)
+En ajoutant simplement le bloc suivant au JSON du Tutoriel T7 (`tuto7_laplace_droplet.json`) :
+```json
+  "vof": {
+    "reconstruction_method": "PLIC",
+    "advection_method": "WEYMOUTH_YUE",
+    "use_markers": true,
+    "markers_per_cell": 6,
+    "marker_advection_scheme": "CVI_RK2",
+    "marker_curvature": true,
+    "write_markers_vtk": true
+  }
+```
+**Gain mesuré (`R08` vs `R09`, $24^3$, `np=4`)** :
+- Sans marqueurs (`R08`, CSF + HF) : $\Delta p = 8{,}1069$ (1,34 %), $u_{\text{par}} = 2{,}29\times 10^{-2}$.
+- Avec Marqueurs CVI 3D + quadrique $6\times 6$ (`R09`) : $\Delta p = \mathbf{8{,}1299}$ (1,62 %), **$u_{\text{par}} = 4{,}02\times 10^{-4}$ (réduction 57×)**, `3072` marqueurs exportés en `.vtk`, parité MPI `np=1` vs `np=4` à `4.35e-09`.
+
+### 3. Fichier JSON Rupture de Barrage 3D (`tuto8_dam_break_3d.json`, `R10`)
+```json
+{
+  "case_name": "tuto8_dam_break_3d",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 24, "ny": 16, "nz": 12, "lx": 1.0, "ly": 0.8, "lz": 0.5 },
+  "physics": {
+    "enable_two_phase": true,
+    "enable_surface_tension": false,
+    "enable_convection": true,
+    "convective_scheme": "UPWIND",
+    "enable_svof_smoothing": true,
+    "svof_filter_width": 0.5,
+    "gx": 0.0, "gy": -9.81, "gz": 0.0,
+    "fluid1": { "rho": 1000.0, "mu": 1e-2, "eos": "INCOMPRESSIBLE" },
+    "fluid2": { "rho": 1.2,    "mu": 1.8e-4, "eos": "INCOMPRESSIBLE" }
+  },
+  "vof": {
+    "reconstruction_method": "PLIC",
+    "advection_method": "WEYMOUTH_YUE",
+    "use_markers": true,
+    "markers_per_cell": 4,
+    "marker_advection_scheme": "CVI_RK2",
+    "write_markers_vtk": true
+  },
+  "initial_condition": {
+    "type": "DAM_BREAK",
+    "box_x0": 0.0, "box_x1": 0.375,
+    "box_y0": 0.0, "box_y1": 0.5,
+    "box_z0": 0.0, "box_z1": 0.5
+  },
+  "time": { "dt": 0.005, "t_final": 0.25, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "FREE_SLIP" }, "right": { "type": "FREE_SLIP" },
+    "bottom": { "type": "FREE_SLIP" }, "top":   { "type": "FREE_SLIP" },
+    "back":   { "type": "FREE_SLIP" }, "front": { "type": "FREE_SLIP" }
+  },
+  "solver": {
+    "type": "MONOLITHIC",
+    "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG",
+    "tol": 1e-9, "max_iter": 300,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto8_dambreak", "vtk_interval": 10, "log_interval": 5, "write_csv_history": true }
+}
+```
+
+### 4. Résultats mesurés & visualisation ParaView
+```bash
+mpirun -np 4 ./bin/covof3d_fortran tuto8_dam_break_3d.json
+```
+- **Conservation de volume eau sous contraste 833:1** (`R10`, $t=0{,}075\text{ s}$) : $|\Delta V|/V_0 = \mathbf{1{,}32\times 10^{-10}}$, $\max|\nabla\cdot\mathbf{u}| = 4{,}05\times 10^{-6}$, $E_c = 12{,}78\text{ J}$ en `0,33 s`.
+- **ParaView** : superposer l'isosurface `PhaseIndicator = 0.5` (`.pvtr`) et le nuage de points `tuto8_dam_break_3d_markers_*.vtk` colorié par `Curvature` ou glyphes `Normal`.
+
+---
+
+# SEMAINES 3 à 4 — Sections Réservées (Mises à Jour Pas à Pas)
+
 - **Semaine 3 (T9–T12)** : seront renseignés dès l'implémentation de `module_scalar_vsm_3d.f90`, `module_turbulence_3d.f90`, `module_biofilm_3d.f90` et du couplage *All-Mach* C-AAL / NASG 3D.
 - **Semaine 4 (T13–T14)** : seront renseignés lors de la validation multiphysique finale et de la campagne de scaling HPC.

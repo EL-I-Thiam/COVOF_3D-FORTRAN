@@ -1,6 +1,6 @@
 # Guide d'Utilisation — COVOF-3D (Fortran 2018 / MPI-3)
 
-> **Version documentaire** : État **Semaine 2 — Jours 1–2 (VOF 3D PLIC + Weymouth-Yue + CSF)** — mis à jour incrémentalement chaque semaine au fil de l'avancement du codage (Semaines 1 → 4).  
+> **Version documentaire** : État **Fin de Semaine 2 (S2-J4 : VOF 3D PLIC + Marqueurs CVI 3D)** — mis à jour incrémentalement chaque semaine au fil de l'avancement du codage (Semaines 1 → 4).  
 > **Standard** : ISO Fortran 2018 pur (`-std=f2018 -Werror`), parallélisme distribué MPI-3 (`use mpi_f08`), zéro dépendance externe.
 
 ---
@@ -14,7 +14,7 @@
 | Semaine | Domaine fonctionnel | Statut | Modules / Binaire |
 |---|---|---:|---|
 | **Semaine 1** | Socle MPI 3D, EOS, JSON, Halos 3-passes & 6-faces, VTK binaire `.pvtr`/`.vtr`, Multigrille Géométrique 3D (GMG), Navier-Stokes 3D (`MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`), Boussinesq thermique, Darcy-Brinkman 3D (`BOX`, `SPHERE`, `CYLINDER_X/Y/Z`, `SINUS_3D`, `ELLIPSOID`) | ✅ **Opérationnel & validé** | `bin/covof3d_fortran` (`17/17` CTest S1 + `R01..R06`) |
-| **Semaine 2** | **J1–J2 ✅** : Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), `SLIC`/`PLIC`/`ELVIRA-3D`/`LVIRA-3D`, advection `WEYMOUTH_YUE` / `CIAM` / `VOF_TVD` 3D, `sVOF` Helmholtz, tension superficielle CSF + Height-Function 3D, mode `VORTEX_ADVECTION` (LeVeque & Zalesak). **J3–J4 🚧** : Marqueurs CVI-RK2 3D | ✅ **VOF 3D actif** *(CVI 3D 🚧)* | `module_interface_reconstruction_3d`, `module_interface_vof_3d` (`19/19` CTest + `R07..R08`) |
+| **Semaine 2** | Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), `SLIC`/`PLIC`/`ELVIRA-3D`/`LVIRA-3D`, advection `WEYMOUTH_YUE` / `CIAM` / `VOF_TVD` 3D, `sVOF` Helmholtz, tension superficielle CSF équilibrée + Height-Function 3D, **Marqueurs CVI 3D $H(\mathrm{div})$-conformes + RK2-Heun + courbure parabolique $6\times 6$ + VTK PolyData** | ✅ **Opérationnel & validé** | `module_interface_reconstruction_3d`, `module_markers_3d`, `module_interface_vof_3d` (`21/21` CTest + `R07..R10`) |
 | **Semaine 3** | Transport scalaire VSM-CVI 3D, sédiments, turbulence LES 3D (WALE / Smagorinsky / Vreman), Biofilm EPS 3D (von Mises), Compressible *All-Mach* C-AAL / NASG 3D | 🚧 *Prévu S3* | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d` |
 | **Semaine 4** | Validation industrielle 3D complète, profilage HPC, scaling fort/faible multi-nœuds, documentation finale | 🚧 *Prévu S4* | Campagne V&V finale |
 
@@ -169,7 +169,13 @@ Tableau JSON d'objets géométriques pénalisés par $-\frac{\mu}{K}\mathbf{u}$ 
 "vof": {
   "reconstruction_method": "PLIC",
   "advection_method": "WEYMOUTH_YUE",
-  "tvd_limiter": "SUPERBEE"
+  "tvd_limiter": "SUPERBEE",
+  "use_markers": true,
+  "markers_per_cell": 6,
+  "marker_advection_scheme": "CVI_RK2",
+  "marker_curvature": true,
+  "marker_max_per_cell": 16,
+  "write_markers_vtk": true
 },
 "initial_condition": {
   "type": "DROPLET",
@@ -185,7 +191,12 @@ Tableau JSON d'objets géométriques pénalisés par $-\frac{\mu}{K}\mathbf{u}$ 
 | `vof.tvd_limiter` | `"SUPERBEE"`, `"VAN_LEER"`, `"MUSCL"`, `"HRIC"` | Limiteur de flux si `advection_method = "VOF_TVD"` |
 | `initial_condition.type` | `"DROPLET"`, `"BUBBLE"`, `"DAM_BREAK"`, `"RAYLEIGH_TAYLOR"`, `"ZALESAK_SPHERE"`, `"LEVEQUE_VORTEX"`, `"LIQUID_SHEET"`, `"VISCOUS_JET"` | Géométrie initiale 3D (quadrature PLIC $4^3$ pour sphères/ellipsoïdes, $8^3$ pour formes générales) |
 | `physics.enable_svof_smoothing` | `true` / `false` | Filtre de Helmholtz 3D $(I - D\Delta)C_s = C$ résolu par PCG+GMG pour $\rho(C_s), \mu(C_s)$ |
-| `physics.enable_surface_tension` | `true` / `false` | Force capillaire CSF équilibrée (*Balanced-Force*) avec courbure Height-Function $3\times 3$ + $-\nabla\cdot\mathbf{n}$ |
+| `physics.enable_surface_tension` | `true` / `false` | Force capillaire CSF équilibrée (*Balanced-Force*) avec courbure Height-Function $3\times 3$ ou Marqueurs CVI |
+| `vof.use_markers` | `true` / `false` | Active le nuage lagrangien de marqueurs d'interface 3D non connectés |
+| `vof.markers_per_cell` / `marker_max_per_cell` | entiers (`6`, `16`) | Densité initiale par cellule PLIC et seuil d'élagage par sous-octants $2\times 2\times 2$ |
+| `vof.marker_advection_scheme` | `"CVI_RK2"`, `"TRILINEAR_RK2"` | Interpolation conservative $H(\mathrm{div})$-conforme (div exacte à $10^{-9}$) ou trilinéaire Q1 |
+| `vof.marker_curvature` | `true` / `false` | Injecte la courbure parabolique locale $6\times 6$ dans le terme CSF (réduit $u_{\text{par}}$ d'un facteur **~57×**) |
+| `vof.write_markers_vtk` | `true` / `false` | Exporte le nuage 3D `<case>_markers_<step:06d>.vtk` (`POLYDATA` avec `Curvature` et `Normal`) |
 
 ### 3.7 Sorties (`output`)
 
@@ -221,6 +232,6 @@ Avant toute campagne de calcul, vérifiez votre installation avec la suite de r�
 
 ```bash
 cd Guides_Tutos/Regression_Suite
-./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07)
-./run_regression.sh --mode full   # Suite complète S1+S2 (8 cas end-to-end + parités MPI)
+./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07, R09)
+./run_regression.sh --mode full   # Suite complète S1+S2 (10 cas end-to-end + parités MPI)
 ```

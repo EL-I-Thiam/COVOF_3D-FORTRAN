@@ -21,7 +21,8 @@ module module_simulation_3d
   use module_navier_stokes_3d
   use module_linear_solvers_3d
   use module_interface_vof_3d, only: set_initial_conditions_vof_3d, advect_vof_3d, &
-                                     update_physical_properties_3d, compute_curvature_and_csf_3d
+                                     update_physical_properties_3d, compute_curvature_and_csf_3d, &
+                                     write_vof_markers_vtk_3d, free_vof_markers_3d
   use module_vtk_writer_3d,    only: vtk_writer_3d_t
   implicit none
   private
@@ -114,6 +115,7 @@ contains
   subroutine sim3d_destroy(this)
     class(simulation_3d_t), intent(inout) :: this
     if (.not. this%is_init) return
+    call free_vof_markers_3d()
     call this%vtk_writer%finalize()
     call this%ns_solver%destroy()
     call this%fields%free()
@@ -479,6 +481,7 @@ contains
     end if
     if (this%config%vtk_interval > 0_ip) then
        call this%vtk_writer%write_step(this%mesh, this%fields, 0_ip, 0.0_dp)
+       call write_vof_markers_vtk_3d(this%mesh, this%config, 0_ip)
     end if
     if (this%config%write_csv) then
        call this%vtk_writer%write_diagnostics(this%mesh, this%fields, 0_ip, 0.0_dp, this%config%dt)
@@ -497,6 +500,7 @@ contains
        if (this%config%vtk_interval > 0_ip) then
           if (mod(step, this%config%vtk_interval) == 0_ip) then
              call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+             call write_vof_markers_vtk_3d(this%mesh, this%config, step)
           end if
        end if
        if (this%config%write_csv) then
@@ -512,6 +516,7 @@ contains
     if (this%config%vtk_interval > 0_ip .and. step > 0_ip) then
        if (mod(step, this%config%vtk_interval) /= 0_ip) then
           call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+          call write_vof_markers_vtk_3d(this%mesh, this%config, step)
        end if
     end if
   end subroutine sim3d_run_vortex_advection
@@ -550,6 +555,7 @@ contains
        if (this%config%vtk_interval > 0_ip) then
           if (mod(step, this%config%vtk_interval) == 0_ip) then
              call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+             call write_vof_markers_vtk_3d(this%mesh, this%config, step)
           end if
        end if
        if (this%config%write_csv) then
@@ -574,6 +580,7 @@ contains
     if (this%config%vtk_interval > 0_ip .and. step > 0_ip) then
        if (mod(step, this%config%vtk_interval) /= 0_ip) then
           call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+          call write_vof_markers_vtk_3d(this%mesh, this%config, step)
        end if
     end if
   end subroutine sim3d_run

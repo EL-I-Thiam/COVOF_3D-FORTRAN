@@ -409,7 +409,7 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
             if c_min < -1.0e-14 or c_max > 1.0 + 1.0e-14:
                 reasons.append(f"Bornitude violee: [{c_min:.3e}, {c_max:.3e}]")
 
-    elif check == "laplace_droplet_3d":
+    elif check in ("laplace_droplet_3d", "laplace_markers_cvi_3d"):
         assert dims is not None and field_data is not None
         nx, ny, nz = dims
         dx, dy, dz = field_data["dx"], field_data["dy"], field_data["dz"]
@@ -448,6 +448,36 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
             reasons.append(f"laplace_dp={dp_num:.4f} (ecart {100.0*dp_rel_err:.2f}% > {100.0*params['max_dp_rel_err']:.1f}%)")
         if u_par > params["max_u_parasitic"]:
             reasons.append(f"u_parasitic={u_par:.3e} > {params['max_u_parasitic']:.3e}")
+        if check == "laplace_markers_cvi_3d":
+            m_vtks = sorted(out_dir.glob("*_markers_*.vtk"))
+            if not m_vtks:
+                reasons.append("Aucun fichier VTK PolyData marqueurs trouve")
+            else:
+                txt = m_vtks[-1].read_text(encoding="utf-8")
+                n_pts = 0
+                for line in txt.splitlines():
+                    if line.startswith("POINTS "):
+                        n_pts = int(line.split()[1])
+                        break
+                metrics["n_markers"] = float(n_pts)
+                if n_pts < params["min_markers"]:
+                    reasons.append(f"n_markers={n_pts} < {params['min_markers']}")
+
+    elif check == "dam_break_3d":
+        assert dims is not None and field_data is not None
+        nx, ny, nz = dims
+        dvol = field_data["dx"] * field_data["dy"] * field_data["dz"]
+        vol_liq = sum(field_data["C"]) * dvol
+        rel_dv = abs(vol_liq - params["vol_exact"]) / params["vol_exact"]
+        metrics["vol_liq"] = vol_liq
+        metrics["rel_dv"] = rel_dv
+        if rel_dv > params["max_rel_dv"]:
+            reasons.append(f"rel_dv={rel_dv:.3e} > {params['max_rel_dv']:.3e}")
+        if metrics["kinetic_energy"] < params["min_ke"]:
+            reasons.append(f"kinetic_energy={metrics['kinetic_energy']:.3e} < {params['min_ke']:.3e}")
+        m_vtks = sorted(out_dir.glob("*_markers_*.vtk"))
+        if not m_vtks:
+            reasons.append("Aucun fichier VTK marqueurs produit pour dam_break_3d")
 
     return len(reasons) == 0, metrics, reasons
 
@@ -515,6 +545,10 @@ def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool,
             parts.append(f"|dV|/V0={m['rel_dv']:.2e}, L1={m['rel_l1_vof']:.4f}")
         if "laplace_dp" in m:
             parts.append(f"dP={m['laplace_dp']:.4f} ({100.0*m['laplace_rel_err']:.2f}%), u_par={m['u_parasitic']:.2e}")
+        if "n_markers" in m:
+            parts.append(f"mk={int(m['n_markers'])}")
+        if "vol_liq" in m:
+            parts.append(f"|dV|/V0={m['rel_dv']:.2e}, KE={m['kinetic_energy']:.2f}")
         if "parity_max_diff" in m:
             parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
         parts.append(f"div={m.get('max_div', 0.0):.2e}")
@@ -608,7 +642,8 @@ def main() -> int:
                 else:
                     tol_p = float(case["params"].get("parity_tol", 1.0e-8))
                     max_diff = 0.0
-                    for k in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l1_vof", "rel_dv"):
+                    for k in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l1_vof", "rel_dv",
+                              "laplace_dp", "u_parasitic"):
                         if k in metrics and k in m1:
                             max_diff = max(max_diff, abs(metrics[k] - m1[k]))
                     if case["check"] == "leveque_vortex_3d":

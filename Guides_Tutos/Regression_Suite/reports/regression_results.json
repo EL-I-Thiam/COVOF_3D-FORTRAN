@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-12-29 15:45 UTC",
-  "passed": 8,
-  "total": 8,
+  "timestamp": "2026-12-29 16:10 UTC",
+  "passed": 10,
+  "total": 10,
   "results": [
     {
       "id": "R01",
@@ -9,7 +9,7 @@
       "group": "G1_NS_MONO",
       "title": "Poiseuille plan 3D (MONOLITHIC + BiCGSTAB + BT-GMG + GEAR)",
       "np": 4,
-      "elapsed_s": 0.433,
+      "elapsed_s": 0.547,
       "passed": true,
       "metrics": {
         "steps": 30.0,
@@ -28,7 +28,7 @@
       "group": "G1_NS_PROJ",
       "title": "Poiseuille conduit carre 3D (STD_PROJ + BiCGSTAB2 + GMG + EULER)",
       "np": 4,
-      "elapsed_s": 0.461,
+      "elapsed_s": 0.314,
       "passed": true,
       "metrics": {
         "steps": 27.0,
@@ -47,7 +47,7 @@
       "group": "G1_NS_MPI_PARITY",
       "title": "Cavite 3D Re=100 (MONOLITHIC + GMRES + BT-GMG) & Parite MPI np=1/4",
       "np": 4,
-      "elapsed_s": 1.849,
+      "elapsed_s": 1.822,
       "passed": true,
       "metrics": {
         "steps": 15.0,
@@ -67,7 +67,7 @@
       "group": "G1_THERMAL",
       "title": "Cavite thermique 3D Ra=1e4 Pr=0.71 (Boussinesq, Nu ref Tric00=2.054)",
       "np": 4,
-      "elapsed_s": 1.225,
+      "elapsed_s": 1.244,
       "passed": true,
       "metrics": {
         "steps": 30.0,
@@ -86,7 +86,7 @@
       "group": "G1_BRINKMAN",
       "title": "Sphere Darcy-Brinkman 3D Re=20 (OBS_SPHERE K=1e-6, MONO+BT-GMG)",
       "np": 4,
-      "elapsed_s": 0.952,
+      "elapsed_s": 0.987,
       "passed": true,
       "metrics": {
         "steps": 15.0,
@@ -107,7 +107,7 @@
       "group": "G1_SOLVERS_ALT",
       "title": "Couplage Lagrangien Augmente (AL + BiCGSTAB2 + RB_SSOR + CENTERED)",
       "np": 4,
-      "elapsed_s": 1.163,
+      "elapsed_s": 1.29,
       "passed": true,
       "metrics": {
         "steps": 10.0,
@@ -149,7 +149,7 @@
       "group": "G2_VOF_CSF_LAPLACE",
       "title": "Equilibre de Laplace 3D (Goutte R=0.25, CSF+HF 3D, MONO+BT-GMG)",
       "np": 4,
-      "elapsed_s": 0.283,
+      "elapsed_s": 0.285,
       "passed": true,
       "metrics": {
         "steps": 5.0,
@@ -160,7 +160,50 @@
         "mean_nusselt": 0.0,
         "laplace_dp": 8.106948374332546,
         "laplace_rel_err": 0.013368546791568292,
-        "u_parasitic": 0.022858611387415368
+        "u_parasitic": 0.02285861138741537
+      },
+      "reasons": []
+    },
+    {
+      "id": "R09",
+      "week": 2,
+      "group": "G2_MARKERS_CVI",
+      "title": "Laplace 3D Marqueurs CVI + Courbure 6x6 + VTK PolyData & Parite MPI",
+      "np": 4,
+      "elapsed_s": 0.79,
+      "passed": true,
+      "metrics": {
+        "steps": 5.0,
+        "time": 0.01,
+        "kinetic_energy": 9.0282294403e-10,
+        "max_u": 0.00040187916969,
+        "max_div": 1.8161662332e-08,
+        "mean_nusselt": 0.0,
+        "laplace_dp": 8.129919311271902,
+        "laplace_rel_err": 0.016239913908987713,
+        "u_parasitic": 0.0004018791696945504,
+        "n_markers": 3072.0,
+        "parity_max_diff": 4.348024162936781e-09
+      },
+      "reasons": []
+    },
+    {
+      "id": "R10",
+      "week": 2,
+      "group": "G2_DAM_BREAK_3D",
+      "title": "Rupture de barrage 3D (eau/air 833:1, WY+sVOF+CVI, MONO+BT-GMG)",
+      "np": 4,
+      "elapsed_s": 0.327,
+      "passed": true,
+      "metrics": {
+        "steps": 15.0,
+        "time": 0.075,
+        "kinetic_energy": 12.780517704,
+        "max_u": 1.3289403619,
+        "max_div": 4.0466555869e-06,
+        "mean_nusselt": 0.0,
+        "vol_liq": 0.09374999998760303,
+        "rel_dv": 1.322343716007405e-10
       },
       "reasons": []
     }

@@ -24,17 +24,24 @@ module module_interface_vof_3d
   use module_linear_solvers_3d, only: solve_poisson_3d
   use module_interface_reconstruction_3d, only: interface_plane_3d_t, cut_box_volume_3d, &
                                                 reconstruct_interface_3d, evaluate_limiter_3d
+  use module_markers_3d, only: marker_cloud_3d_t, init_markers_from_vof_3d, advect_markers_rk2_3d, &
+                               migrate_markers_mpi_3d, prune_and_reseed_markers_3d, &
+                               compute_curvature_from_markers_3d, write_markers_vtk_3d, free_markers_3d
   implicit none
   private
 
+  public :: global_marker_cloud_3d
   public :: set_initial_conditions_vof_3d
   public :: advect_vof_3d
   public :: smooth_svof_helmholtz_3d
   public :: smooth_diffusion_3d
   public :: update_physical_properties_3d
   public :: compute_curvature_and_csf_3d
+  public :: write_vof_markers_vtk_3d
+  public :: free_vof_markers_3d
 
-  integer(ip), save :: vof3d_step_counter = 0_ip
+  integer(ip),             save :: vof3d_step_counter = 0_ip
+  type(marker_cloud_3d_t), save :: global_marker_cloud_3d
 
 contains
 
@@ -243,6 +250,9 @@ contains
     call apply_vof_bc_3d(fields, mesh, cfg)
     fields%C_s     = fields%C
     fields%C_tilde = fields%C
+    if (cfg%use_markers) then
+       call init_markers_from_vof_3d(global_marker_cloud_3d, mesh, cfg, fields)
+    end if
   end subroutine set_initial_conditions_vof_3d
 
   !-----------------------------------------------------------------------------
@@ -646,6 +656,13 @@ contains
 
     call exchange_halos_scalar_3d(fields%C, mesh, fields%halos)
     call apply_vof_bc_3d(fields, mesh, cfg)
+
+    if (cfg%use_markers) then
+       call advect_markers_rk2_3d(global_marker_cloud_3d, mesh, cfg, fields, dt)
+       call migrate_markers_mpi_3d(global_marker_cloud_3d, mesh, cfg)
+       call prune_and_reseed_markers_3d(global_marker_cloud_3d, mesh, cfg, fields)
+       call compute_curvature_from_markers_3d(global_marker_cloud_3d, mesh, cfg, fields)
+    end if
   end subroutine advect_vof_3d
 
   !=============================================================================
@@ -902,16 +919,25 @@ contains
                    if (abs(kap_hf) <= 2.5_dp / min(dx, min(dy, dz))) fields%curvature(i,j,k) = kap_hf
                 end if
              end if
+
+             ! Substitution prioritaire par la courbure parabolique 3D des marqueurs CVI
+             if (cfg%use_markers .and. cfg%marker_curvature .and. allocated(fields%marker_kappa)) then
+                if (abs(fields%marker_kappa(i, j, k)) > 1.0e-12_dp) then
+                   fields%curvature(i, j, k) = fields%marker_kappa(i, j, k)
+                else if (fields%C(i,j,k) <= 1.0e-4_dp .or. fields%C(i,j,k) >= 1.0_dp - 1.0e-4_dp) then
+                   fields%curvature(i, j, k) = 0.0_dp
+                end if
+             end if
           end do
        end do
     end do
     call exchange_halos_scalar_3d(fields%curvature, mesh, fields%halos)
 
-    ! Force capillaire Balanced-Force sur les faces MAC : F_sigma = sigma * kappa_face * grad(C)
+    ! Force capillaire Balanced-Force sur les faces MAC : ne jamais moyenner avec kappa=0
     do k = 1_ip, nz
        do j = 1_ip, ny
           do i = 1_ip, nx + 1_ip
-             kap_f = 0.5_dp * (fields%curvature(i-1,j,k) + fields%curvature(i,j,k))
+             kap_f = face_curvature_3d(fields%curvature(i-1,j,k), fields%curvature(i,j,k))
              fields%fx_sigma(i,j,k) = cfg%sigma * kap_f * (fields%C(i,j,k) - fields%C(i-1,j,k)) / dx
           end do
        end do
@@ -919,7 +945,7 @@ contains
     do k = 1_ip, nz
        do j = 1_ip, ny + 1_ip
           do i = 1_ip, nx
-             kap_f = 0.5_dp * (fields%curvature(i,j-1,k) + fields%curvature(i,j,k))
+             kap_f = face_curvature_3d(fields%curvature(i,j-1,k), fields%curvature(i,j,k))
              fields%fy_sigma(i,j,k) = cfg%sigma * kap_f * (fields%C(i,j,k) - fields%C(i,j-1,k)) / dy
           end do
        end do
@@ -927,11 +953,40 @@ contains
     do k = 1_ip, nz + 1_ip
        do j = 1_ip, ny
           do i = 1_ip, nx
-             kap_f = 0.5_dp * (fields%curvature(i,j,k-1) + fields%curvature(i,j,k))
+             kap_f = face_curvature_3d(fields%curvature(i,j,k-1), fields%curvature(i,j,k))
              fields%fz_sigma(i,j,k) = cfg%sigma * kap_f * (fields%C(i,j,k) - fields%C(i,j,k-1)) / dz
           end do
        end do
     end do
   end subroutine compute_curvature_and_csf_3d
+
+  pure real(dp) function face_curvature_3d(k1, k2) result(kf)
+    real(dp), intent(in) :: k1, k2
+    logical :: v1, v2
+    v1 = (abs(k1) > 1.0e-12_dp)
+    v2 = (abs(k2) > 1.0e-12_dp)
+    if (v1 .and. v2) then
+       kf = 0.5_dp * (k1 + k2)
+    else if (v1) then
+       kf = k1
+    else if (v2) then
+       kf = k2
+    else
+       kf = 0.0_dp
+    end if
+  end function face_curvature_3d
+
+  subroutine write_vof_markers_vtk_3d(mesh, cfg, step)
+    type(mesh_3d_t), intent(in) :: mesh
+    type(config_t),  intent(in) :: cfg
+    integer(ip),     intent(in) :: step
+    if (cfg%use_markers .and. cfg%write_markers_vtk) then
+       call write_markers_vtk_3d(global_marker_cloud_3d, mesh, cfg%output_dir, cfg%case_name, step)
+    end if
+  end subroutine write_vof_markers_vtk_3d
+
+  subroutine free_vof_markers_3d()
+    call free_markers_3d(global_marker_cloud_3d)
+  end subroutine free_vof_markers_3d
 
 end module module_interface_vof_3d

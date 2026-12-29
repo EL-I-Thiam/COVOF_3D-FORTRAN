@@ -78,6 +78,29 @@
     "mean_nusselt": 0.0,
     "laplace_dp": 8.106948374332546,
     "laplace_rel_err": 0.013368546791568292,
-    "u_parasitic": 0.022858611387415368
+    "u_parasitic": 0.02285861138741537
+  },
+  "R09": {
+    "steps": 5.0,
+    "time": 0.01,
+    "kinetic_energy": 9.0282294403e-10,
+    "max_u": 0.00040187916969,
+    "max_div": 1.8161662332e-08,
+    "mean_nusselt": 0.0,
+    "laplace_dp": 8.129919311271902,
+    "laplace_rel_err": 0.016239913908987713,
+    "u_parasitic": 0.0004018791696945504,
+    "n_markers": 3072.0,
+    "parity_max_diff": 4.348024162936781e-09
+  },
+  "R10": {
+    "steps": 15.0,
+    "time": 0.075,
+    "kinetic_energy": 12.780517704,
+    "max_u": 1.3289403619,
+    "max_div": 4.0466555869e-06,
+    "mean_nusselt": 0.0,
+    "vol_liq": 0.09374999998760303,
+    "rel_dv": 1.322343716007405e-10
   }
 }

@@ -442,4 +442,138 @@ def build_regression_cases() -> List[Dict[str, Any]]:
         },
     })
 
+    # -------------------------------------------------------------------------
+    # SEMAINE 2 J3-J4 — R09 : Laplace 3D avec Marqueurs CVI 3D + Courbure 6x6
+    #                         + Export VTK PolyData + Parité MPI np=1 vs np=4
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R09",
+        "week": 2,
+        "group": "G2_MARKERS_CVI",
+        "quick": True,
+        "title": "Laplace 3D Marqueurs CVI + Courbure 6x6 + VTK PolyData & Parite MPI",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "laplace_markers_cvi_3d",
+        "params": {
+            "xc": 0.5, "yc": 0.5, "zc": 0.5,
+            "r_in": 0.14, "r_out": 0.38,
+            "dp_exact": 8.0,
+            "max_dp_rel_err": 0.025,
+            "max_u_parasitic": 1.0e-3,
+            "max_div": 1.0e-6,
+            "min_markers": 2000,
+            "parity_tol": 1.0e-8,
+        },
+        "config": {
+            "case_name": "R09_laplace_markers_cvi_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 24, "ny": 24, "nz": 24, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_two_phase": True,
+                "enable_surface_tension": True,
+                "enable_convection": False,
+                "sigma": 1.0,
+                "fluid1": {"rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE"},
+                "fluid2": {"rho": 1.0, "mu": 0.1, "eos": "INCOMPRESSIBLE"},
+            },
+            "vof": {
+                "reconstruction_method": "PLIC",
+                "advection_method": "WEYMOUTH_YUE",
+                "use_markers": True,
+                "markers_per_cell": 6,
+                "marker_advection_scheme": "CVI_RK2",
+                "marker_curvature": True,
+                "write_markers_vtk": True,
+            },
+            "initial_condition": {
+                "type": "DROPLET",
+                "xc": 0.5, "yc": 0.5, "zc": 0.5, "r0": 0.25,
+            },
+            "time": {"dt": 0.002, "t_final": 0.010, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": _base_bc_noslip(),
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-9,
+                "max_iter": 200,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 5, "log_interval": 5, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # SEMAINE 2 J3-J4 — R10 : Rupture de barrage 3D (Dam-Break, eau/air 833:1)
+    #                         Weymouth-Yue + sVOF Helmholtz + Marqueurs CVI 3D
+    # -------------------------------------------------------------------------
+    bc_dam = {
+        "left":   {"type": "FREE_SLIP"}, "right": {"type": "FREE_SLIP"},
+        "bottom": {"type": "FREE_SLIP"}, "top":   {"type": "FREE_SLIP"},
+        "back":   {"type": "FREE_SLIP"}, "front": {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R10",
+        "week": 2,
+        "group": "G2_DAM_BREAK_3D",
+        "quick": False,
+        "title": "Rupture de barrage 3D (eau/air 833:1, WY+sVOF+CVI, MONO+BT-GMG)",
+        "np": 4,
+        "parity_np1": False,
+        "timeout_s": 120,
+        "check": "dam_break_3d",
+        "params": {
+            "vol_exact": 0.375 * 0.5 * 0.5,
+            "max_rel_dv": 1.0e-4,
+            "max_div": 5.0e-5,
+            "min_ke": 1.0e-2,
+        },
+        "config": {
+            "case_name": "R10_dam_break_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 24, "ny": 16, "nz": 12, "lx": 1.0, "ly": 0.8, "lz": 0.5},
+            "physics": {
+                "enable_two_phase": True,
+                "enable_surface_tension": False,
+                "enable_convection": True,
+                "convective_scheme": "UPWIND",
+                "enable_svof_smoothing": True,
+                "svof_filter_width": 0.5,
+                "gx": 0.0, "gy": -9.81, "gz": 0.0,
+                "fluid1": {"rho": 1000.0, "mu": 1.0e-2, "eos": "INCOMPRESSIBLE"},
+                "fluid2": {"rho": 1.2,    "mu": 1.8e-4, "eos": "INCOMPRESSIBLE"},
+            },
+            "vof": {
+                "reconstruction_method": "PLIC",
+                "advection_method": "WEYMOUTH_YUE",
+                "use_markers": True,
+                "markers_per_cell": 4,
+                "marker_advection_scheme": "CVI_RK2",
+                "marker_curvature": False,
+                "write_markers_vtk": True,
+            },
+            "initial_condition": {
+                "type": "DAM_BREAK",
+                "box_x0": 0.0, "box_x1": 0.375,
+                "box_y0": 0.0, "box_y1": 0.5,
+                "box_z0": 0.0, "box_z1": 0.5,
+            },
+            "time": {"dt": 0.005, "t_final": 0.075, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_dam,
+            "solver": {
+                "type": "MONOLITHIC",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-9,
+                "max_iter": 300,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 15, "log_interval": 5, "write_csv_history": True},
+        },
+    })
+
     return cases
