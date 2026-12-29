@@ -20,7 +20,7 @@ module module_linear_solvers_3d
   use module_mesh_3d,       only: mesh_3d_t
   use module_fields_3d,     only: flow_fields_3d_t
   use module_mpi_comm_3d,   only: global_dot_product, global_norm2, global_sum, &
-                                  sync_cell_scalar_3d, sync_u_3d, sync_v_3d, sync_w_3d
+                                  exchange_halos_6faces_3d, sync_cell_scalar_3d, sync_u_3d, sync_v_3d, sync_w_3d
   use module_multigrid_3d,  only: mg_3d_t, mg_init_3d, mg_update_operator_3d, mg_vcycle_3d, mg_destroy_3d
   use module_navier_stokes_3d, only: navier_stokes_3d_t, &
                                      is_u_face_in_obstacle_3d, is_v_face_in_obstacle_3d, is_w_face_in_obstacle_3d, &
@@ -79,7 +79,9 @@ contains
 
     do sweep = 1_ip, n_sweeps
        do color = 0_ip, 1_ip
-          call sync_cell_scalar_3d(mesh, x_3d, bufs)
+          if (.not. (sweep == 1_ip .and. color == 0_ip)) then
+             call exchange_halos_6faces_3d(x_3d, mesh, bufs)
+          end if
           do k = 1_ip, nz_b
              do j = 1_ip, ny_b
                 i_start = 1_ip + mod(color + ig0 + jg0 + kg0 + j + k + 1_ip, 2_ip)
@@ -779,7 +781,7 @@ contains
             end do
          end do
       end do
-      call sync_cell_scalar_3d(mesh, p_3d, bufs)
+      call exchange_halos_6faces_3d(p_3d, mesh, bufs)
       dd = 0_ip
       do kk = 1_ip, nz
          do jj = 1_ip, ny

@@ -18,7 +18,7 @@ module module_multigrid_3d
   use module_precision,   only: dp, ip
   use module_mesh_3d,     only: mesh_3d_t
   use module_fields_3d,   only: halo_buffers_3d_t
-  use module_mpi_comm_3d, only: exchange_halos_scalar_3d, global_sum, global_all_logical
+  use module_mpi_comm_3d, only: exchange_halos_6faces_3d, global_sum, global_all_logical
   implicit none
   private
 
@@ -75,12 +75,18 @@ contains
     allocate(lv%b(nx, ny, nz),             source=0.0_dp)
     allocate(lv%r(nx, ny, nz),             source=0.0_dp)
 
-    allocate(lv%halos%send_w(0:ny+1, 0:nz+1), lv%halos%recv_w(0:ny+1, 0:nz+1))
-    allocate(lv%halos%send_e(0:ny+1, 0:nz+1), lv%halos%recv_e(0:ny+1, 0:nz+1))
-    allocate(lv%halos%send_s(0:nx+1, 0:nz+1), lv%halos%recv_s(0:nx+1, 0:nz+1))
-    allocate(lv%halos%send_n(0:nx+1, 0:nz+1), lv%halos%recv_n(0:nx+1, 0:nz+1))
-    allocate(lv%halos%send_b(0:nx+1, 0:ny+1), lv%halos%recv_b(0:nx+1, 0:ny+1))
-    allocate(lv%halos%send_f(0:nx+1, 0:ny+1), lv%halos%recv_f(0:nx+1, 0:ny+1))
+    allocate(lv%halos%send_w(0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%recv_w(0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%send_e(0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%recv_e(0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%send_s(0:nx+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%recv_s(0:nx+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%send_n(0:nx+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%recv_n(0:nx+1, 0:nz+1), source=0.0_dp)
+    allocate(lv%halos%send_b(0:nx+1, 0:ny+1), source=0.0_dp)
+    allocate(lv%halos%recv_b(0:nx+1, 0:ny+1), source=0.0_dp)
+    allocate(lv%halos%send_f(0:nx+1, 0:ny+1), source=0.0_dp)
+    allocate(lv%halos%recv_f(0:nx+1, 0:ny+1), source=0.0_dp)
   end subroutine alloc_level_arrays
 
   !=============================================================================
@@ -271,23 +277,28 @@ contains
   !-----------------------------------------------------------------------------
   ! Lisseur Red-Black Gauss-Seidel (RB-GS) 3D à parité globale invariante MPI
   !-----------------------------------------------------------------------------
-  subroutine rb_gs_smooth_3d(lv, n_sweeps, omega)
+  subroutine rb_gs_smooth_3d(lv, n_sweeps, omega, skip_first_sync)
     type(mg_level_3d_t), intent(inout) :: lv
     integer(ip),         intent(in)    :: n_sweeps
     real(dp),            intent(in)    :: omega
+    logical,             intent(in), optional :: skip_first_sync
 
     integer(ip) :: sweep, color, i, j, k, nx, ny, nz, ig0, jg0, kg0, i_start
     real(dp)    :: rhs_eff, x_new, om1
+    logical     :: skip0
 
     nx  = lv%mesh%nx_local; ny = lv%mesh%ny_local; nz = lv%mesh%nz_local
     ig0 = lv%mesh%i_start_global - 1_ip
     jg0 = lv%mesh%j_start_global - 1_ip
     kg0 = lv%mesh%k_start_global - 1_ip
     om1 = 1.0_dp - omega
+    skip0 = .false.; if (present(skip_first_sync)) skip0 = skip_first_sync
 
     do sweep = 1_ip, n_sweeps
        do color = 0_ip, 1_ip
-          call exchange_halos_scalar_3d(lv%x, lv%mesh, lv%halos)
+          if (.not. (skip0 .and. sweep == 1_ip .and. color == 0_ip)) then
+             call exchange_halos_6faces_3d(lv%x, lv%mesh, lv%halos)
+          end if
           do k = 1_ip, nz
              do j = 1_ip, ny
                 i_start = 1_ip + mod(color + ig0 + jg0 + kg0 + j + k + 1_ip, 2_ip)
@@ -315,7 +326,7 @@ contains
     real(dp)    :: ax, s
 
     nx = fine%mesh%nx_local; ny = fine%mesh%ny_local; nz = fine%mesh%nz_local
-    call exchange_halos_scalar_3d(fine%x, fine%mesh, fine%halos)
+    call exchange_halos_6faces_3d(fine%x, fine%mesh, fine%halos)
 
     do k = 1_ip, nz
        do j = 1_ip, ny
@@ -388,15 +399,16 @@ contains
   !-----------------------------------------------------------------------------
   ! Descente / Remontée récursive V-cycle sur le niveau l
   !-----------------------------------------------------------------------------
-  recursive subroutine vcycle_recursive(mg, l)
+  recursive subroutine vcycle_recursive(mg, l, is_zero)
     type(mg_3d_t), intent(inout) :: mg
     integer(ip),   intent(in)    :: l
+    logical,       intent(in)    :: is_zero
 
     integer(ip) :: nx, ny, nz
     real(dp)    :: s_loc, mean_x, n_glob
 
     if (l == mg%n_levels) then
-       call rb_gs_smooth_3d(mg%lvl(l), mg%coarse_sweeps, mg%omega)
+       call rb_gs_smooth_3d(mg%lvl(l), mg%coarse_sweeps, mg%omega, skip_first_sync=is_zero)
        if (mg%zero_mean) then
           nx = mg%lvl(l)%mesh%nx_local; ny = mg%lvl(l)%mesh%ny_local; nz = mg%lvl(l)%mesh%nz_local
           s_loc  = sum(mg%lvl(l)%x(1:nx, 1:ny, 1:nz))
@@ -409,20 +421,20 @@ contains
     end if
 
     ! Pré-lissage
-    call rb_gs_smooth_3d(mg%lvl(l), mg%nu_pre, mg%omega)
+    call rb_gs_smooth_3d(mg%lvl(l), mg%nu_pre, mg%omega, skip_first_sync=is_zero)
 
     ! Résidu & restriction vers l+1
     call compute_residual_and_restrict(mg%lvl(l), mg%lvl(l+1))
 
     ! Initialisation nulle de la correction grossière & appel récursif
     mg%lvl(l+1)%x = 0.0_dp
-    call vcycle_recursive(mg, l + 1_ip)
+    call vcycle_recursive(mg, l + 1_ip, .true.)
 
     ! Prolongation & correction
     call prolongate_and_add(mg%lvl(l+1), mg%lvl(l))
 
     ! Post-lissage
-    call rb_gs_smooth_3d(mg%lvl(l), mg%nu_post, mg%omega)
+    call rb_gs_smooth_3d(mg%lvl(l), mg%nu_post, mg%omega, skip_first_sync=.false.)
   end subroutine vcycle_recursive
 
   !=============================================================================
@@ -455,7 +467,7 @@ contains
     end if
 
     do cyc = 1_ip, n_cyc
-       call vcycle_recursive(mg, 1_ip)
+       call vcycle_recursive(mg, 1_ip, do_zero .and. (cyc == 1_ip))
     end do
 
     if (mg%zero_mean) then
@@ -466,7 +478,7 @@ contains
        mg%lvl(1)%x(1:nx, 1:ny, 1:nz) = mg%lvl(1)%x(1:nx, 1:ny, 1:nz) - mean_x
     end if
 
-    call exchange_halos_scalar_3d(mg%lvl(1)%x, mg%lvl(1)%mesh, mg%lvl(1)%halos)
+    call exchange_halos_6faces_3d(mg%lvl(1)%x, mg%lvl(1)%mesh, mg%lvl(1)%halos)
     x_out(0:nx+1, 0:ny+1, 0:nz+1) = mg%lvl(1)%x(0:nx+1, 0:ny+1, 0:nz+1)
   end subroutine mg_vcycle_3d
 

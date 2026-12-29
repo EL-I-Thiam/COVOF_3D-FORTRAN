@@ -23,6 +23,7 @@ module module_mpi_comm_3d
   private
 
   public :: exchange_halos_scalar_3d
+  public :: exchange_halos_6faces_3d
   public :: sync_cell_scalar_3d
   public :: sync_u_3d, sync_v_3d, sync_w_3d
   public :: exchange_halos_velocity_3d
@@ -172,6 +173,116 @@ contains
        if (mesh%neighbor_front /= MPI_PROC_NULL) field(0:nx+1, 0:ny+1, nz+1) = rf(0:nx+1, 0:ny+1)
     end if
   end subroutine exchange_halos_3d_core
+
+  !=============================================================================
+  ! Routine : exchange_halos_6faces_3d
+  ! Rôle    : Synchronise simultanément les 6 faces cardinales d'un champ 3D en
+  !           un seul MPI_Waitall (latence divisée par 3) pour stencils 7-pts
+  !           (GMG, RB-GS, Laplacien, Schur) sans dépendance d'arêtes ni coins.
+  !=============================================================================
+  subroutine exchange_halos_6faces_3d(field, mesh, bufs)
+    type(mesh_3d_t),         intent(in)    :: mesh
+    real(dp),                intent(inout) :: field(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
+    type(halo_buffers_3d_t), intent(inout) :: bufs
+
+    integer(ip)       :: nx, ny, nz, cnt_x, cnt_y, cnt_z, n_reqs, ierr
+    type(MPI_Request) :: reqs(12)
+
+    nx = mesh%nx_local
+    ny = mesh%ny_local
+    nz = mesh%nz_local
+    n_reqs = 0_ip
+
+    if (mesh%px == 1_ip) then
+       if (mesh%periodic_x) then
+          field(0,    1:ny, 1:nz) = field(nx, 1:ny, 1:nz)
+          field(nx+1, 1:ny, 1:nz) = field(1,  1:ny, 1:nz)
+       end if
+    else
+       cnt_x = (ny + 2_ip) * (nz + 2_ip)
+       if (mesh%neighbor_west /= MPI_PROC_NULL) then
+          bufs%send_w(1:ny, 1:nz) = field(1, 1:ny, 1:nz)
+          call MPI_Irecv(bufs%recv_w, cnt_x, MPI_DOUBLE_PRECISION, mesh%neighbor_west, &
+                         110_ip, mesh%comm, reqs(n_reqs+1_ip), ierr)
+          call MPI_Isend(bufs%send_w, cnt_x, MPI_DOUBLE_PRECISION, mesh%neighbor_west, &
+                         111_ip, mesh%comm, reqs(n_reqs+2_ip), ierr)
+          n_reqs = n_reqs + 2_ip
+       end if
+       if (mesh%neighbor_east /= MPI_PROC_NULL) then
+          bufs%send_e(1:ny, 1:nz) = field(nx, 1:ny, 1:nz)
+          call MPI_Irecv(bufs%recv_e, cnt_x, MPI_DOUBLE_PRECISION, mesh%neighbor_east, &
+                         111_ip, mesh%comm, reqs(n_reqs+1_ip), ierr)
+          call MPI_Isend(bufs%send_e, cnt_x, MPI_DOUBLE_PRECISION, mesh%neighbor_east, &
+                         110_ip, mesh%comm, reqs(n_reqs+2_ip), ierr)
+          n_reqs = n_reqs + 2_ip
+       end if
+    end if
+
+    if (mesh%py == 1_ip) then
+       if (mesh%periodic_y) then
+          field(1:nx, 0,    1:nz) = field(1:nx, ny, 1:nz)
+          field(1:nx, ny+1, 1:nz) = field(1:nx, 1,  1:nz)
+       end if
+    else
+       cnt_y = (nx + 2_ip) * (nz + 2_ip)
+       if (mesh%neighbor_south /= MPI_PROC_NULL) then
+          bufs%send_s(1:nx, 1:nz) = field(1:nx, 1, 1:nz)
+          call MPI_Irecv(bufs%recv_s, cnt_y, MPI_DOUBLE_PRECISION, mesh%neighbor_south, &
+                         120_ip, mesh%comm, reqs(n_reqs+1_ip), ierr)
+          call MPI_Isend(bufs%send_s, cnt_y, MPI_DOUBLE_PRECISION, mesh%neighbor_south, &
+                         121_ip, mesh%comm, reqs(n_reqs+2_ip), ierr)
+          n_reqs = n_reqs + 2_ip
+       end if
+       if (mesh%neighbor_north /= MPI_PROC_NULL) then
+          bufs%send_n(1:nx, 1:nz) = field(1:nx, ny, 1:nz)
+          call MPI_Irecv(bufs%recv_n, cnt_y, MPI_DOUBLE_PRECISION, mesh%neighbor_north, &
+                         121_ip, mesh%comm, reqs(n_reqs+1_ip), ierr)
+          call MPI_Isend(bufs%send_n, cnt_y, MPI_DOUBLE_PRECISION, mesh%neighbor_north, &
+                         120_ip, mesh%comm, reqs(n_reqs+2_ip), ierr)
+          n_reqs = n_reqs + 2_ip
+       end if
+    end if
+
+    if (mesh%pz == 1_ip) then
+       if (mesh%periodic_z) then
+          field(1:nx, 1:ny, 0)    = field(1:nx, 1:ny, nz)
+          field(1:nx, 1:ny, nz+1) = field(1:nx, 1:ny, 1)
+       end if
+    else
+       cnt_z = (nx + 2_ip) * (ny + 2_ip)
+       if (mesh%neighbor_back /= MPI_PROC_NULL) then
+          bufs%send_b(1:nx, 1:ny) = field(1:nx, 1:ny, 1)
+          call MPI_Irecv(bufs%recv_b, cnt_z, MPI_DOUBLE_PRECISION, mesh%neighbor_back, &
+                         130_ip, mesh%comm, reqs(n_reqs+1_ip), ierr)
+          call MPI_Isend(bufs%send_b, cnt_z, MPI_DOUBLE_PRECISION, mesh%neighbor_back, &
+                         131_ip, mesh%comm, reqs(n_reqs+2_ip), ierr)
+          n_reqs = n_reqs + 2_ip
+       end if
+       if (mesh%neighbor_front /= MPI_PROC_NULL) then
+          bufs%send_f(1:nx, 1:ny) = field(1:nx, 1:ny, nz)
+          call MPI_Irecv(bufs%recv_f, cnt_z, MPI_DOUBLE_PRECISION, mesh%neighbor_front, &
+                         131_ip, mesh%comm, reqs(n_reqs+1_ip), ierr)
+          call MPI_Isend(bufs%send_f, cnt_z, MPI_DOUBLE_PRECISION, mesh%neighbor_front, &
+                         130_ip, mesh%comm, reqs(n_reqs+2_ip), ierr)
+          n_reqs = n_reqs + 2_ip
+       end if
+    end if
+
+    if (n_reqs > 0_ip) call MPI_Waitall(n_reqs, reqs(1:n_reqs), MPI_STATUSES_IGNORE, ierr)
+
+    if (mesh%px > 1_ip) then
+       if (mesh%neighbor_west /= MPI_PROC_NULL) field(0,    1:ny, 1:nz) = bufs%recv_w(1:ny, 1:nz)
+       if (mesh%neighbor_east /= MPI_PROC_NULL) field(nx+1, 1:ny, 1:nz) = bufs%recv_e(1:ny, 1:nz)
+    end if
+    if (mesh%py > 1_ip) then
+       if (mesh%neighbor_south /= MPI_PROC_NULL) field(1:nx, 0,    1:nz) = bufs%recv_s(1:nx, 1:nz)
+       if (mesh%neighbor_north /= MPI_PROC_NULL) field(1:nx, ny+1, 1:nz) = bufs%recv_n(1:nx, 1:nz)
+    end if
+    if (mesh%pz > 1_ip) then
+       if (mesh%neighbor_back  /= MPI_PROC_NULL) field(1:nx, 1:ny, 0)    = bufs%recv_b(1:nx, 1:ny)
+       if (mesh%neighbor_front /= MPI_PROC_NULL) field(1:nx, 1:ny, nz+1) = bufs%recv_f(1:nx, 1:ny)
+    end if
+  end subroutine exchange_halos_6faces_3d
 
   !-----------------------------------------------------------------------------
   ! Alias sémantiques alignés sur COVOF-2D

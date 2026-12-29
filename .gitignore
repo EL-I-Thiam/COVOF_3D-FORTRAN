@@ -8,6 +8,7 @@
 
 # Build directories and executables
 /build/
+/build_*/
 /bin/
 CMakeCache.txt
 CMakeFiles/

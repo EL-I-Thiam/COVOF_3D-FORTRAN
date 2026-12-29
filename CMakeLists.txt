@@ -143,4 +143,12 @@ if(COVOF3D_ENABLE_TESTS)
             COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_navier_stokes_3d>
         )
     endforeach()
+
+    add_executable(bench_j5_solvers_3d tests/bench_j5_solvers_3d.f90)
+    target_compile_options(bench_j5_solvers_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(bench_j5_solvers_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    add_test(
+        NAME s1_j5_solver_confrontation_quick_np8
+        COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} 8 $<TARGET_FILE:bench_j5_solvers_3d> --quick
+    )
 endif()
