@@ -23,6 +23,11 @@ module module_simulation_3d
   use module_interface_vof_3d, only: set_initial_conditions_vof_3d, advect_vof_3d, &
                                      update_physical_properties_3d, compute_curvature_and_csf_3d, &
                                      write_vof_markers_vtk_3d, free_vof_markers_3d
+  use module_scalar_vsm_3d,    only: scalar_vsm_3d_t, vsm3d_init_scalar_ic, vsm3d_init_sediment_ic, &
+                                     vsm3d_step_scalar, vsm3d_step_sediment, vsm3d_free
+  use module_turbulence_3d,    only: update_turbulence_viscosity_3d
+  use module_biofilm_3d,       only: biofilm3d_init_fields, biofilm3d_update_porous_fields, &
+                                     biofilm3d_apply_rheology_and_sloughing, biofilm3d_step_growth
   use module_vtk_writer_3d,    only: vtk_writer_3d_t
   implicit none
   private
@@ -34,7 +39,10 @@ module module_simulation_3d
      type(mesh_3d_t)          :: mesh
      type(flow_fields_3d_t)   :: fields
      type(navier_stokes_3d_t) :: ns_solver
+     type(scalar_vsm_3d_t)    :: scalar_vsm
+     type(scalar_vsm_3d_t)    :: sediment_vsm
      type(vtk_writer_3d_t)    :: vtk_writer
+     real(dp)                 :: current_time = 0.0_dp
      logical                  :: is_init = .false.
   contains
      procedure :: init                     => sim3d_init
@@ -66,10 +74,11 @@ contains
     type(MPI_Comm),         intent(in)    :: comm
     type(config_t),         intent(in)    :: cfg
 
-    logical :: per_x, per_y, per_z
+    logical :: per_x, per_y, per_z, need_phi
 
     call this%destroy()
-    this%config = cfg
+    this%config       = cfg
+    this%current_time = 0.0_dp
 
     per_x = (cfg%bc_left%btype   == BC_PERIODIC .or. cfg%bc_right%btype == BC_PERIODIC)
     per_y = (cfg%bc_bottom%btype == BC_PERIODIC .or. cfg%bc_top%btype   == BC_PERIODIC)
@@ -78,10 +87,13 @@ contains
     call init_mesh_3d(this%mesh, comm, cfg%nx, cfg%ny, cfg%nz, cfg%lx, cfg%ly, cfg%lz, &
                       per_x, per_y, per_z, cfg%px, cfg%py, cfg%pz)
     call this%fields%allocate(this%mesh)
+    need_phi = cfg%scalar_transport%enabled .or. &
+               trim(adjustl(cfg%mode)) == "SCALAR_ROTATION" .or. &
+               trim(adjustl(cfg%mode)) == "SCALAR_ROTATION_3D"
     call allocate_optional_fields_3d(this%fields, &
                                      compressible=cfg%compressible, &
                                      markers=cfg%use_markers, &
-                                     scalar_phi=cfg%scalar_transport%enabled, &
+                                     scalar_phi=need_phi, &
                                      sediment=cfg%sediment%enabled, &
                                      turbulence=cfg%turbulence%enabled, &
                                      biofilm=cfg%biofilm%enabled)
@@ -95,17 +107,26 @@ contains
     this%fields%mu  = cfg%mu1
 
     call update_solid_mask_3d(this%fields, this%mesh, this%config)
+    if (cfg%biofilm%enabled) call biofilm3d_init_fields(this%fields, this%mesh, this%config)
     if (cfg%enable_two_phase .or. trim(adjustl(cfg%mode)) == "VORTEX_ADVECTION") then
        call set_initial_conditions_vof_3d(this%fields, this%mesh, this%config)
        call update_physical_properties_3d(this%fields, this%mesh, this%config)
        call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
     else
+       if (cfg%turbulence%enabled) call update_turbulence_viscosity_3d(this%fields, this%mesh, this%config)
        call compute_face_densities_3d(this%fields, this%mesh)
        call compute_edge_viscosities_3d(this%fields, this%mesh)
     end if
     call apply_velocity_bc_3d(this%fields, this%mesh, this%config)
     call apply_thermal_bc_3d(this%fields, this%mesh, this%config)
     call exchange_halos_velocity_3d(this%fields, this%mesh)
+
+    if (cfg%scalar_transport%enabled) then
+       call vsm3d_init_scalar_ic(this%scalar_vsm, this%mesh, this%config, this%fields)
+    end if
+    if (cfg%sediment%enabled) then
+       call vsm3d_init_sediment_ic(this%sediment_vsm, this%mesh, this%config, this%fields)
+    end if
 
     call this%ns_solver%init(this%mesh, this%config)
     this%is_init = .true.
@@ -115,6 +136,8 @@ contains
   subroutine sim3d_destroy(this)
     class(simulation_3d_t), intent(inout) :: this
     if (.not. this%is_init) return
+    call vsm3d_free(this%scalar_vsm)
+    call vsm3d_free(this%sediment_vsm)
     call free_vof_markers_3d()
     call this%vtk_writer%finalize()
     call this%ns_solver%destroy()
@@ -315,7 +338,7 @@ contains
     real(dp),               intent(out)   :: max_div
 
     integer(ip) :: n, uz, it_k, it_p, i, j, k, nx, ny, nz
-    real(dp)    :: div_v, max_loc
+    real(dp)    :: div_v, max_loc, s_eff, kd_fac
     real(dp), allocatable :: x_vec(:), rhs_vec(:)
 
     nx = this%mesh%nx_local; ny = this%mesh%ny_local; nz = this%mesh%nz_local
@@ -334,9 +357,46 @@ contains
        call update_physical_properties_3d(this%fields, this%mesh, this%config)
        call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
     else
-       call compute_face_densities_3d(this%fields, this%mesh)
-       call compute_edge_viscosities_3d(this%fields, this%mesh)
+       this%fields%rho = this%config%rho1
+       this%fields%mu  = this%config%mu1
     end if
+
+    ! Couplage sédiments (densité complète / viscosité Krieger-Dougherty)
+    if (this%config%sediment%enabled .and. allocated(this%fields%S)) then
+       if (trim(adjustl(this%config%sediment%buoyancy_mode)) == "FULL_DENSITY") then
+          do k = 1_ip, nz
+             do j = 1_ip, ny
+                do i = 1_ip, nx
+                   s_eff = max(0.0_dp, min(this%config%sediment%S_max, this%fields%S(i,j,k)))
+                   this%fields%rho(i,j,k) = (1.0_dp - s_eff) * this%fields%rho(i,j,k) + &
+                                            s_eff * this%config%sediment%rho_s
+                end do
+             end do
+          end do
+       end if
+       if (trim(adjustl(this%config%sediment%viscosity_model)) == "KRIEGER_DOUGHERTY") then
+          do k = 1_ip, nz
+             do j = 1_ip, ny
+                do i = 1_ip, nx
+                   s_eff  = max(0.0_dp, min(0.95_dp * this%config%sediment%S_max, this%fields%S(i,j,k)))
+                   kd_fac = (1.0_dp - s_eff / max(1.0e-6_dp, this%config%sediment%S_max)) ** &
+                            (-2.5_dp * this%config%sediment%S_max)
+                   this%fields%mu(i,j,k) = this%fields%mu(i,j,k) * kd_fac
+                end do
+             end do
+          end do
+       end if
+    end if
+
+    ! Rhéologie EPS 3D & sloughing von Mises + LES 3D avant assemblage des matrices
+    if (this%config%biofilm%enabled) then
+       call biofilm3d_apply_rheology_and_sloughing(this%fields, this%mesh, this%config, dt)
+    end if
+    if (this%config%turbulence%enabled) then
+       call update_turbulence_viscosity_3d(this%fields, this%mesh, this%config)
+    end if
+    call compute_face_densities_3d(this%fields, this%mesh)
+    call compute_edge_viscosities_3d(this%fields, this%mesh)
 
     if (this%config%adaptative_al .or. this%config%solver_type == SOLVER_AAL .or. &
         this%config%solver_type == SOLVER_CAAL) then
@@ -396,6 +456,17 @@ contains
        this%fields%mean_nusselt = this%ns_solver%compute_mean_nusselt_hot_wall(this%mesh, this%config, this%fields)
     end if
 
+    if (this%config%scalar_transport%enabled) then
+       call vsm3d_step_scalar(this%scalar_vsm, this%mesh, this%config, this%fields, this%current_time, dt)
+    end if
+    if (this%config%sediment%enabled) then
+       call vsm3d_step_sediment(this%sediment_vsm, this%mesh, this%config, this%fields, this%current_time, dt)
+    end if
+    if (this%config%biofilm%enabled) then
+       call biofilm3d_step_growth(this%fields, this%mesh, this%config, dt)
+    end if
+
+    this%current_time   = this%current_time + dt
     this%fields%has_nm1 = .true.
   end subroutine sim3d_step_navier_stokes
 
@@ -522,6 +593,114 @@ contains
   end subroutine sim3d_run_vortex_advection
 
   !=============================================================================
+  ! Mode vérification cinématique scalaire 3D : Rotation rigide pic gaussien
+  !=============================================================================
+  subroutine sim3d_run_scalar_rotation(this)
+    type(simulation_3d_t), intent(inout) :: this
+    integer(ip) :: step, i, j, k, nx, ny, nz
+    real(dp)    :: t, dt, om, xc, yc, zc, x0, y0, z0, r0, diff, sig2, amp
+    real(dp)    :: x, y, z, xr, yr, dx0, dy0, ct, st, r2
+
+    nx = this%mesh%nx_local; ny = this%mesh%ny_local; nz = this%mesh%nz_local
+    om   = this%config%scalar_rotation%omega
+    xc   = this%config%scalar_rotation%rot_center_x
+    yc   = this%config%scalar_rotation%rot_center_y
+    zc   = this%config%scalar_rotation%rot_center_z
+    x0   = this%config%scalar_rotation%peak_center_x
+    y0   = this%config%scalar_rotation%peak_center_y
+    z0   = this%config%scalar_rotation%peak_center_z
+    r0   = max(1.0e-6_dp, this%config%scalar_rotation%peak_radius)
+    diff = max(0.0_dp, this%config%scalar_rotation%diffusivity)
+
+    this%config%scalar_transport%enabled        = .true.
+    this%config%scalar_transport%scheme         = this%config%scalar_rotation%scheme
+    this%config%scalar_transport%diffusivity    = diff
+    this%config%scalar_transport%phase_confined = .false.
+    this%config%scalar_transport%mask_obstacles = .false.
+
+    ! Champ de vitesse rigide stationnaire solénoïdal en 3D
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          y = y_center(this%mesh, j)
+          do i = 1_ip, nx + 1_ip
+             this%fields%u(i, j, k) = -om * (y - yc)
+          end do
+       end do
+    end do
+    do k = 1_ip, nz
+       do j = 1_ip, ny + 1_ip
+          do i = 1_ip, nx
+             x = x_center(this%mesh, i)
+             this%fields%v(i, j, k) = om * (x - xc)
+          end do
+       end do
+    end do
+    this%fields%w = 0.0_dp
+    call exchange_halos_velocity_3d(this%fields, this%mesh)
+
+    ! Pic gaussien 3D initial
+    do k = 1_ip, nz
+       z = z_center(this%mesh, k)
+       do j = 1_ip, ny
+          y = y_center(this%mesh, j)
+          do i = 1_ip, nx
+             x  = x_center(this%mesh, i)
+             r2 = (x - x0)**2 + (y - y0)**2 + (z - z0)**2
+             this%fields%phi(i, j, k)       = exp(-0.5_dp * r2 / (r0 * r0))
+             this%fields%phi_exact(i, j, k) = this%fields%phi(i, j, k)
+             this%fields%phi_err(i, j, k)   = 0.0_dp
+          end do
+       end do
+    end do
+    call sync_cell_scalar_3d(this%mesh, this%fields%phi, this%fields%halos)
+
+    if (this%config%write_csv .or. this%config%vtk_interval > 0_ip) then
+       call this%vtk_writer%init(this%mesh, this%config%output_dir, this%config%case_name, this%config%vtk_binary)
+    end if
+    if (this%config%vtk_interval > 0_ip) call this%vtk_writer%write_step(this%mesh, this%fields, 0_ip, 0.0_dp)
+    if (this%config%write_csv) call this%vtk_writer%write_diagnostics(this%mesh, this%fields, 0_ip, 0.0_dp, this%config%dt)
+
+    t    = 0.0_dp
+    step = 0_ip
+    dx0  = x0 - xc; dy0 = y0 - yc
+    do while (t < this%config%t_final - 1.0e-12_dp)
+       dt = this%config%dt
+       if (t + dt > this%config%t_final) dt = this%config%t_final - t
+       call vsm3d_step_scalar(this%scalar_vsm, this%mesh, this%config, this%fields, t, dt)
+       step = step + 1_ip
+       t    = t + dt
+
+       ! Solution analytique 3D à l'instant t
+       ct   = cos(om * t); st = sin(om * t)
+       xr   = xc + dx0 * ct - dy0 * st
+       yr   = yc + dx0 * st + dy0 * ct
+       sig2 = r0 * r0 + 2.0_dp * diff * t
+       amp  = ((r0 * r0) / sig2) ** 1.5_dp
+       do k = 1_ip, nz
+          z = z_center(this%mesh, k)
+          do j = 1_ip, ny
+             y = y_center(this%mesh, j)
+             do i = 1_ip, nx
+                x  = x_center(this%mesh, i)
+                r2 = (x - xr)**2 + (y - yr)**2 + (z - zc)**2
+                this%fields%phi_exact(i, j, k) = amp * exp(-0.5_dp * r2 / sig2)
+                this%fields%phi_err(i, j, k)   = this%fields%phi(i, j, k) - this%fields%phi_exact(i, j, k)
+             end do
+          end do
+       end do
+
+       if (this%config%vtk_interval > 0_ip) then
+          if (mod(step, this%config%vtk_interval) == 0_ip) call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+       end if
+       if (this%config%write_csv) call this%vtk_writer%write_diagnostics(this%mesh, this%fields, step, t, dt)
+    end do
+
+    if (this%config%vtk_interval > 0_ip .and. step > 0_ip) then
+       if (mod(step, this%config%vtk_interval) /= 0_ip) call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
+    end if
+  end subroutine sim3d_run_scalar_rotation
+
+  !=============================================================================
   ! Boucle temporelle principale COVOF-3D
   !=============================================================================
   subroutine sim3d_run(this)
@@ -534,6 +713,11 @@ contains
 
     if (trim(adjustl(this%config%mode)) == "VORTEX_ADVECTION") then
        call sim3d_run_vortex_advection(this)
+       return
+    end if
+    if (trim(adjustl(this%config%mode)) == "SCALAR_ROTATION" .or. &
+        trim(adjustl(this%config%mode)) == "SCALAR_ROTATION_3D") then
+       call sim3d_run_scalar_rotation(this)
        return
     end if
 

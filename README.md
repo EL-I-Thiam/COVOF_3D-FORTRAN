@@ -10,8 +10,8 @@
 
 - **Semaine 1 ✅ (Socle MPI 3D, GMG 3D, Navier-Stokes 3D, Thermique & Brinkman)** : `17/17` tests CTest S1 + `R01..R06` + validation physique & benchmark $64^3$ ($>1{,}05\text{M}$ DDLs).
 - **Semaine 2 ✅ (VOF 3D PLIC analytique + Weymouth-Yue 3D + CSF + Marqueurs CVI 3D)** : `21/21` tests CTest Debug + `10/10` cas de régression (`R01..R10`) incluant LeVeque 3D (`|dV|/V0=4.36e-16`, parité MPI `0.00e+00`), Laplace CVI 3D (`u_par=4.02e-04`, réduction **57×**) et Dam-Break 3D eau/air 833:1 (`|dV|/V0=1.32e-10`).
-- **Semaine 3 🚧** : VSM-CVI 3D, Sédiments, LES 3D (`WALE`, `SMAGORINSKY`, `VREMAN`), Biofilm EPS 3D, Compressible *All-Mach* C-AAL / NASG 3D.
-- **Semaine 4 🚧** : Validation multiphysique industrielle, profilage et scaling HPC.
+- **Semaine 3 ✅ (VSM-CVI 3D, Sédiments, LES 3D & Biofilm actif B0–B4)** : `25/25` tests CTest Debug + `14/14` cas de régression (`R01..R14` en `12,05 s`) incluant Rotation scalaire VSM-CVI 3D $Pe=10^6$ (`R11`, **7,2×** plus précis que TVD), Sédiments Rouse + Krone-Partheniades (`R12`, conservation `1.23e-13`), LES 3D `WALE`/`VREMAN` à annulation laminaire exacte `0.00e+00` (`R13`) et Biofilm B0–B4 Thiele (`0,07 %`), FCT 3D, Herschel-Bulkley & sloughing von Mises 3D (`R14`).
+- **Semaine 4 🚧** : Compressible *All-Mach* 3D (C-AAL / NASG), validation multiphysique industrielle, profilage et scaling HPC (`v1.0.0-alpha`).
 
 ## Documentation, Guides & Suite de Régression (`Guides_Tutos/` & `docs/`)
 
@@ -21,16 +21,17 @@
 - **Suite de Régression Automatisée** : [`Guides_Tutos/Regression_Suite/README.md`](Guides_Tutos/Regression_Suite/README.md) (`./run_regression.sh`)
 - **Feuille de Route 4 Semaines** : [`docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md`](docs/FEUILLE_DE_ROUTE_COVOF_3D_FORTRAN2018.md)
 - **Rapport de Validation & Benchmarks S1-J5** : [`docs/RAPPORT_VALIDATION_J5_SEMAINE1.md`](docs/RAPPORT_VALIDATION_J5_SEMAINE1.md)
+- **Audit de Conformité Méthodologique S1–S2** : [`docs/AUDIT_CONFORMITE_S1_S2.md`](docs/AUDIT_CONFORMITE_S1_S2.md)
 
 ## Compilation, CTest & Suite de Régression
 
 ```bash
-# 1. Compilation Debug stricte + porte qualité unitaire CTest (17/17)
+# 1. Compilation Debug stricte + porte qualité unitaire CTest (25/25)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_Fortran_FLAGS="-Werror"
 cmake --build build -j4
 ctest --test-dir build --output-on-failure
 
-# 2. Suite de régression end-to-end en Release (compile bin/covof3d_fortran et vérifie R01..R06)
+# 2. Suite de régression end-to-end en Release (compile bin/covof3d_fortran et vérifie R01..R14)
 cd Guides_Tutos/Regression_Suite
 ./run_regression.sh --build --mode full
 ```

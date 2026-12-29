@@ -576,4 +576,256 @@ def build_regression_cases() -> List[Dict[str, Any]]:
         },
     })
 
+    # -------------------------------------------------------------------------
+    # SEMAINE 3 J1-J2 — R11 : Rotation rigide 3D d'un pic gaussien (VSM-CVI 3D)
+    #                         Pe = 10^6 + Parité MPI np=1 vs np=4
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R11",
+        "week": 3,
+        "group": "G3_VSM_ROTATION_3D",
+        "quick": True,
+        "title": "Rotation 3D pic gaussien Pe=1e6 (VSM-CVI 3D) & Parite MPI np=1/4",
+        "np": 4,
+        "parity_np1": True,
+        "timeout_s": 120,
+        "check": "vsm_rotation_3d",
+        "params": {
+            "omega": 0.5 * 3.141592653589793,
+            "xc": 0.5, "yc": 0.5, "zc": 0.5,
+            "x0": 0.5, "y0": 0.72, "z0": 0.5,
+            "r0": 0.10, "diff": 1.0e-6, "t_final": 1.0,
+            "max_rel_l2": 0.06,
+            "min_peak": 0.88,
+            "max_rel_dm": 1.5e-2,
+            "parity_tol": 2.0e-3,
+        },
+        "config": {
+            "case_name": "R11_vsm_rotation_3d",
+            "mode": "SCALAR_ROTATION_3D",
+            "mesh": {"nx": 20, "ny": 20, "nz": 20, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "fluid1": {"rho": 1.0, "mu": 1.0e-3, "eos": "INCOMPRESSIBLE"},
+            },
+            "vsm": {
+                "enabled": True,
+                "ppdpc": 2,
+                "advection_scheme": "CVI_RK2",
+                "diffusion_time": "CRANK_NICOLSON",
+                "reseeding_mode": "SUBOCTANT_2X2X2",
+                "max_per_octant": 4,
+            },
+            "scalar_rotation": {
+                "omega": 1.5707963267948966,
+                "rot_center_x": 0.5, "rot_center_y": 0.5, "rot_center_z": 0.5,
+                "peak_center_x": 0.5, "peak_center_y": 0.72, "peak_center_z": 0.5,
+                "peak_radius": 0.10,
+                "diffusivity": 1.0e-6,
+                "scheme": "VSM_CVI",
+            },
+            "time": {"dt": 0.04, "t_final": 1.00, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": _base_bc_noslip(),
+            "output": {"vtk_interval": 25, "log_interval": 10, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # SEMAINE 3 J1-J2 — R12 : Sédiments 3D (Richardson-Zaki + Krone-Partheniades)
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R12",
+        "week": 3,
+        "group": "G3_SEDIMENT_ROUSE_3D",
+        "quick": False,
+        "title": "Sediments 3D (Chute Richardson-Zaki + Depot Krone-Partheniades)",
+        "np": 4,
+        "parity_np1": False,
+        "timeout_s": 120,
+        "check": "sediment_rouse_3d",
+        "params": {
+            "s0": 0.05,
+            "s_max": 0.65,
+            "min_strat_ratio": 1.25,
+            "max_div": 1.0e-6,
+        },
+        "config": {
+            "case_name": "R12_sediment_rouse_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 12, "ny": 24, "nz": 12, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_convection": False,
+                "gx": 0.0, "gy": 0.0, "gz": 0.0,
+                "fluid1": {"rho": 1000.0, "mu": 1.0e-3, "eos": "INCOMPRESSIBLE"},
+            },
+            "sediment": {
+                "enabled": True,
+                "scheme": "EULERIAN_UPWIND",
+                "buoyancy_mode": "BOUSSINESQ",
+                "settling_model": "RICHARDSON_ZAKI",
+                "rho_s": 2650.0,
+                "S_max": 0.65,
+                "rz_exponent": 4.65,
+                "w_s0": 0.08,
+                "diffusivity": 0.02,
+                "bed_flux_enabled": True,
+                "tau_cd": -1.0,
+                "M_e": 0.0,
+                "phase_confined": False,
+                "mask_obstacles": False,
+                "ic_type": "UNIFORM",
+                "ic_value": 0.05,
+            },
+            "time": {"dt": 0.025, "t_final": 0.50, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": _base_bc_noslip(),
+            "solver": {
+                "type": "STANDARD_PROJECTION",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-8,
+                "max_iter": 200,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 20, "log_interval": 10, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # SEMAINE 3 J3 — R13 : Turbulence LES 3D WALE sur Cavité 3D Re=400
+    # -------------------------------------------------------------------------
+    cases.append({
+        "id": "R13",
+        "week": 3,
+        "group": "G3_LES_WALE_3D",
+        "quick": True,
+        "title": "Turbulence LES 3D WALE sur cavite entrainee 3D Re=400 (STD_PROJ+GMG)",
+        "np": 4,
+        "parity_np1": False,
+        "timeout_s": 120,
+        "check": "les_wale_3d",
+        "params": {
+            "umin_range": [-0.35, -0.04],
+            "min_max_mut": 1.0e-5,
+            "max_div": 5.0e-5,
+        },
+        "config": {
+            "case_name": "R13_les_wale_cavity_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_convection": True,
+                "convective_scheme": "UPWIND",
+                "fluid1": {"rho": 1.0, "mu": 2.5e-3, "eos": "INCOMPRESSIBLE"},
+            },
+            "turbulence": {
+                "enabled": True,
+                "model": "WALE",
+                "C_w": 0.325,
+                "Pr_t": 0.9,
+                "Sc_t_phi": 0.7,
+                "two_phase_water_only": False,
+            },
+            "time": {"dt": 0.05, "t_final": 1.00, "adaptive_dt": False, "time_scheme": "GEAR"},
+            "boundary_conditions": bc_ldc,
+            "solver": {
+                "type": "STANDARD_PROJECTION",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-8,
+                "max_iter": 250,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 20, "log_interval": 10, "write_csv_history": True},
+        },
+    })
+
+    # -------------------------------------------------------------------------
+    # SEMAINE 3 J4 — R14 : Biofilm Poreux Actif 3D (B0-B4 : Kozeny-Carman +
+    #                      Monod + FCT 3D + Herschel-Bulkley + von Mises)
+    # -------------------------------------------------------------------------
+    bc_bio = {
+        "left":   {"type": "PERIODIC"},
+        "right":  {"type": "PERIODIC"},
+        "bottom": {"type": "DIRICHLET", "u": 0.0, "v": 0.0, "w": 0.0},
+        "top":    {"type": "DIRICHLET", "u": 0.5, "v": 0.0, "w": 0.0, "phi_type": "DIRICHLET", "phi": 1.0},
+        "back":   {"type": "FREE_SLIP"},
+        "front":  {"type": "FREE_SLIP"},
+    }
+    cases.append({
+        "id": "R14",
+        "week": 3,
+        "group": "G3_BIOFILM_COUPLED_3D",
+        "quick": False,
+        "title": "Biofilm actif 3D B0-B4 (Kozeny-Carman + Monod + FCT + HB + von Mises)",
+        "np": 4,
+        "parity_np1": False,
+        "timeout_s": 120,
+        "check": "biofilm_coupled_3d",
+        "params": {
+            "layer_y": 0.30,
+            "b_ceiling": 0.90,
+            "max_bio_vel_ratio": 0.25,
+            "max_phi_bio_ratio": 0.98,
+            "max_div": 5.0e-5,
+        },
+        "config": {
+            "case_name": "R14_biofilm_coupled_3d",
+            "mode": "NAVIER_STOKES",
+            "mesh": {"nx": 12, "ny": 20, "nz": 12, "lx": 1.0, "ly": 1.0, "lz": 1.0},
+            "physics": {
+                "enable_convection": True,
+                "convective_scheme": "UPWIND",
+                "fluid1": {"rho": 1000.0, "mu": 1.0e-2, "eos": "INCOMPRESSIBLE"},
+            },
+            "scalar_transport": {
+                "enabled": True,
+                "scheme": "EULERIAN_UPWIND",
+                "diffusivity": 0.05,
+                "phase_confined": False,
+                "mask_obstacles": False,
+                "ic_type": "UNIFORM",
+                "ic_value": 1.0,
+            },
+            "biofilm": {
+                "enabled": True,
+                "perm_model": "KOZENY_CARMAN",
+                "K0_bio": 1.0e-6,
+                "rho_bio": 1040.0,
+                "eps_min": 0.10,
+                "ic_type": "LAYER",
+                "ic_layer_thickness": 0.30,
+                "ic_smooth_delta": 0.0,
+                "ic_eps0": 0.60,
+                "diffusivity_model": "MILLINGTON_QUIRK",
+                "reaction_enabled": True,
+                "growth_enabled": True,
+                "kinetics_model": "MONOD",
+                "mu_max": 0.25,
+                "yield_Y": 0.50,
+                "Ks": 0.10,
+                "kd": 0.01,
+                "time_accel": 1.0,
+                "rheology_model": "HERSCHEL_BULKLEY",
+                "eps_hb_K": 0.20,
+                "eps_hb_n": 0.70,
+                "eps_hb_tau_y": 0.05,
+                "sigma_vm_crit": 0.50,
+                "k_slough": 0.20,
+            },
+            "time": {"dt": 0.05, "t_final": 0.50, "adaptive_dt": False, "time_scheme": "EULER"},
+            "boundary_conditions": bc_bio,
+            "solver": {
+                "type": "STANDARD_PROJECTION",
+                "linear_solver": "BICGSTAB2",
+                "precond_type": "BT_SBP_GMG",
+                "use_precond": True,
+                "tol": 1.0e-8,
+                "max_iter": 250,
+                "multigrid": {"enabled": True, "max_levels": 5, "nu_pre": 2, "nu_post": 2, "coarse_sweeps": 16},
+            },
+            "output": {"vtk_interval": 10, "log_interval": 5, "write_csv_history": True},
+        },
+    })
+
     return cases

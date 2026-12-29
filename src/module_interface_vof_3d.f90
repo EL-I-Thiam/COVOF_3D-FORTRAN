@@ -23,7 +23,7 @@ module module_interface_vof_3d
                                 exchange_tvd_second_ring_3d
   use module_linear_solvers_3d, only: solve_poisson_3d
   use module_interface_reconstruction_3d, only: interface_plane_3d_t, cut_box_volume_3d, &
-                                                reconstruct_interface_3d, evaluate_limiter_3d
+                                                compute_alpha_3d, reconstruct_interface_3d, evaluate_limiter_3d
   use module_markers_3d, only: marker_cloud_3d_t, init_markers_from_vof_3d, advect_markers_rk2_3d, &
                                migrate_markers_mpi_3d, prune_and_reseed_markers_3d, &
                                compute_curvature_from_markers_3d, write_markers_vtk_3d, free_markers_3d
@@ -296,7 +296,20 @@ contains
              if (fields%C(i, j, k) > 1.0e-10_dp .and. fields%C(i, j, k) < 1.0_dp - 1.0e-10_dp) then
                 x0 = x_face(mesh, i); x1 = x_face(mesh, i + 1_ip)
                 c_loc(-1:1, -1:1, -1:1) = fields%C(i-1:i+1, j-1:j+1, k-1:k+1)
-                pl = reconstruct_interface_3d(cfg%reconstruction_method, c_loc, x0, x1, y0, y1, z0, z1)
+                if (cfg%use_markers .and. cfg%marker_normals_plic .and. &
+                    allocated(fields%has_marker_normal)) then
+                   if (fields%has_marker_normal(i, j, k)) then
+                      pl%nx = -fields%marker_nx(i, j, k)
+                      pl%ny = -fields%marker_ny(i, j, k)
+                      pl%nz = -fields%marker_nz(i, j, k)
+                      pl%alpha = compute_alpha_3d(x0, x1, y0, y1, z0, z1, &
+                                                  pl%nx, pl%ny, pl%nz, fields%C(i, j, k))
+                   else
+                      pl = reconstruct_interface_3d(cfg%reconstruction_method, c_loc, x0, x1, y0, y1, z0, z1)
+                   end if
+                else
+                   pl = reconstruct_interface_3d(cfg%reconstruction_method, c_loc, x0, x1, y0, y1, z0, z1)
+                end if
                 nx_p(i, j, k) = pl%nx; ny_p(i, j, k) = pl%ny; nz_p(i, j, k) = pl%nz
                 ! Stockage en coordonnées locales relatives au coin (x0, y0, z0)
                 ! pour invariance lors de l'échange MPI (notamment bords périodiques)

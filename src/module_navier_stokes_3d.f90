@@ -142,6 +142,14 @@ contains
           end do
        end do
     end do
+
+    ! Ajout de la viscosité turbulente LES 3D aux centres et aux 3 familles d'arêtes
+    if (allocated(fields%mu_t)) then
+       fields%mu    = fields%mu    + fields%mu_t
+       fields%mu_xy = fields%mu_xy + fields%mu_t_xy
+       fields%mu_xz = fields%mu_xz + fields%mu_t_xz
+       fields%mu_yz = fields%mu_yz + fields%mu_t_yz
+    end if
   end subroutine compute_edge_viscosities_3d
 
   !=============================================================================
@@ -1058,16 +1066,18 @@ contains
 
     integer(ip) :: i, j, k, dof, nx, ny, nz
     real(dp)    :: dx, dy, dz, ax, ay, az, dvol, dt_safe, c_time
-    real(dp)    :: rho_f, val, bouss, T_f, wall_visc
-    logical     :: is_wall, is_solid, use_bdf2
+    real(dp)    :: rho_f, val, bouss, T_f, wall_visc, drho_s, s_f
+    logical     :: is_wall, is_solid, use_bdf2, sed_bouss
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
     dx = mesh%dx; dy = mesh%dy; dz = mesh%dz
     ax = dy * dz; ay = dx * dz; az = dx * dy
-    dvol     = dx * dy * dz
-    dt_safe  = max(1.0e-15_dp, dt)
-    use_bdf2 = (cfg%time_scheme == TIME_SCHEME_GEAR .and. fields%has_nm1)
-    c_time   = merge(1.5_dp, 1.0_dp, use_bdf2)
+    dvol      = dx * dy * dz
+    dt_safe   = max(1.0e-15_dp, dt)
+    use_bdf2  = (cfg%time_scheme == TIME_SCHEME_GEAR .and. fields%has_nm1)
+    c_time    = merge(1.5_dp, 1.0_dp, use_bdf2)
+    sed_bouss = (cfg%sediment%enabled .and. allocated(fields%S) .and. &
+                 trim(adjustl(cfg%sediment%buoyancy_mode)) == "BOUSSINESQ")
 
     ! 1. RHS u
     dof = 0_ip
@@ -1104,13 +1114,18 @@ contains
                 val = (fields%rho_u_old(i, j, k) * fields%u_old(i, j, k)) * dvol / dt_safe
              end if
 
-             ! Gravité & Boussinesq + Tension de surface
+             ! Gravité & Boussinesq (thermique + sédiments) + Tension de surface
              bouss = 1.0_dp
              if (cfg%enable_energy) then
                 T_f   = 0.5_dp * (fields%T(i-1, j, k) + fields%T(i, j, k))
                 bouss = 1.0_dp - cfg%beta * (T_f - cfg%T_ref)
              end if
-             val = val + (rho_f * bouss * cfg%gx + fields%fx_sigma(i, j, k)) * dvol
+             drho_s = 0.0_dp
+             if (sed_bouss) then
+                s_f    = 0.5_dp * (fields%S(i-1, j, k) + fields%S(i, j, k))
+                drho_s = (cfg%sediment%rho_s - cfg%rho1) * (s_f - cfg%sediment%S_ref)
+             end if
+             val = val + ((rho_f * bouss + drho_s) * cfg%gx + fields%fx_sigma(i, j, k)) * dvol
 
              ! Terme de pression explicite si non-monolithique
              if (cfg%solver_type /= SOLVER_MONOLITHIC) then
@@ -1176,7 +1191,12 @@ contains
                 T_f   = 0.5_dp * (fields%T(i, j-1, k) + fields%T(i, j, k))
                 bouss = 1.0_dp - cfg%beta * (T_f - cfg%T_ref)
              end if
-             val = val + (rho_f * bouss * cfg%gy + fields%fy_sigma(i, j, k)) * dvol
+             drho_s = 0.0_dp
+             if (sed_bouss) then
+                s_f    = 0.5_dp * (fields%S(i, j-1, k) + fields%S(i, j, k))
+                drho_s = (cfg%sediment%rho_s - cfg%rho1) * (s_f - cfg%sediment%S_ref)
+             end if
+             val = val + ((rho_f * bouss + drho_s) * cfg%gy + fields%fy_sigma(i, j, k)) * dvol
 
              if (cfg%solver_type /= SOLVER_MONOLITHIC) then
                 val = val - (fields%p(i, j, k) - fields%p(i, j-1, k)) * ay
@@ -1240,7 +1260,12 @@ contains
                 T_f   = 0.5_dp * (fields%T(i, j, k-1) + fields%T(i, j, k))
                 bouss = 1.0_dp - cfg%beta * (T_f - cfg%T_ref)
              end if
-             val = val + (rho_f * bouss * cfg%gz + fields%fz_sigma(i, j, k)) * dvol
+             drho_s = 0.0_dp
+             if (sed_bouss) then
+                s_f    = 0.5_dp * (fields%S(i, j, k-1) + fields%S(i, j, k))
+                drho_s = (cfg%sediment%rho_s - cfg%rho1) * (s_f - cfg%sediment%S_ref)
+             end if
+             val = val + ((rho_f * bouss + drho_s) * cfg%gz + fields%fz_sigma(i, j, k)) * dvol
 
              if (cfg%solver_type /= SOLVER_MONOLITHIC) then
                 val = val - (fields%p(i, j, k) - fields%p(i, j, k-1)) * az
@@ -1716,7 +1741,7 @@ contains
     real(dp),                  intent(in)    :: dt
 
     integer(ip) :: i, j, k, nx, ny, nz, n, dof, iter
-    real(dp)    :: dx, dy, dz, ax, ay, az, dvol, dt_safe, rc, d_x, d_y, d_z
+    real(dp)    :: dx, dy, dz, ax, ay, az, dvol, dt_safe, rc, d_x, d_y, d_z, k_eff
     real(dp)    :: ue, uw, vn, vs, wf, wb, aW, aE, aS, aN, aB, aF, aP, rhs_v
     real(dp)    :: rho_k, rho_new, alpha, omega, beta, r0v, tt, ts, nrm0, nrm
     real(dp), allocatable :: a_W(:), a_E(:), a_S(:), a_N(:), a_B(:), a_F(:), a_P(:)
@@ -1730,9 +1755,6 @@ contains
     ax = dy * dz; ay = dx * dz; az = dx * dy
     dvol    = dx * dy * dz
     dt_safe = max(1.0e-15_dp, dt)
-    d_x = cfg%k_thermal * ax / dx
-    d_y = cfg%k_thermal * ay / dy
-    d_z = cfg%k_thermal * az / dz
 
     allocate(a_W(n), a_E(n), a_S(n), a_N(n), a_B(n), a_F(n), a_P(n))
     allocate(x(n), b(n), r(n), r0(n), p(n), v(n), s(n), t(n), y(n), z(n))
@@ -1743,6 +1765,13 @@ contains
           do i = 1_ip, nx
              dof = dof + 1_ip
              rc  = fields%rho(i, j, k) * cfg%Cp
+             k_eff = cfg%k_thermal
+             if (cfg%turbulence%enabled .and. allocated(fields%mu_t)) then
+                k_eff = k_eff + fields%mu_t(i, j, k) * cfg%Cp / max(0.1_dp, cfg%turbulence%Pr_t)
+             end if
+             d_x = k_eff * ax / dx
+             d_y = k_eff * ay / dy
+             d_z = k_eff * az / dz
              ue  = fields%u(i+1, j, k) * ax; uw = fields%u(i, j, k) * ax
              vn  = fields%v(i, j+1, k) * ay; vs = fields%v(i, j, k) * ay
              wf  = fields%w(i, j, k+1) * az; wb = fields%w(i, j, k) * az

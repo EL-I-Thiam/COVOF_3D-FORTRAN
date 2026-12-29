@@ -1,7 +1,7 @@
 # Guide de Développement — COVOF-3D (Fortran 2018 / MPI-3)
 
 > **Public cible** : Développeurs et chercheurs contribuant au noyau **COVOF-3D** au fil des 4 semaines de la feuille de route.  
-> **État documenté** : **Fin de Semaine 2 (S2-J4 : VOF 3D PLIC + Marqueurs CVI 3D)** — mis à jour à chaque jalon hebdomadaire.
+> **État documenté** : **Fin de Semaine 3 (S3-J5 : VSM-CVI 3D, Sédiments, LES 3D, Biofilm B0–B4)** — mis à jour à chaque jalon hebdomadaire.
 
 ---
 
@@ -24,7 +24,7 @@ Tout fichier `.f90` du dépôt doit compiler **sans le moindre avertissement** s
 
 ---
 
-## 2. Cartographie des Modules (`src/` — 17 fichiers `.f90` à fin S2)
+## 2. Cartographie des Modules (`src/` — 20 fichiers `.f90` à fin S3)
 
 | Ordre CMake | Fichier `.f90` | Types / Procédures Clés | Responsabilité |
 |---:|---|---|---|
@@ -42,9 +42,12 @@ Tout fichier `.f90` du dépôt doit compiler **sans le moindre avertissement** s
 | 12 | `module_linear_solvers_3d.f90` | `solve_linear_system_3d`, `solve_bicgstab2_3d`, `solve_bicgstab_3d`, `solve_cg_3d`, `solve_gmres_3d`, `solve_poisson_3d`, `apply_preconditioner_3d` | Solveurs de Krylov distribués et préconditionneurs (`JACOBI`, `RB_SSOR`, `BT_SBP`, `BT_SBP_GMG`). |
 | 13 | `module_interface_reconstruction_3d.f90` | `interface_plane_3d_t`, `unit_cube_volume_3d`, `unit_cube_alpha_3d`, `cut_box_volume_3d`, `compute_alpha_3d`, `clip_plane_in_hexahedron`, `reconstruct_slic/plic/elvira/lvira_3d` | Géométrie PLIC 3D analytique exacte $O(1)$ (Scardovelli & Zaleski 2000), polygone 3–6 sommets, normales 3D `pure`. |
 | 14 | `module_markers_3d.f90` | `marker_3d_t`, `marker_cloud_3d_t`, `init_markers_from_vof_3d`, `interpolate_velocity_cvi_3d`, `advect_markers_rk2_3d`, `migrate_markers_mpi_3d`, `prune_and_reseed_markers_3d`, `compute_curvature_from_markers_3d`, `write_markers_vtk_3d` | CVI 3D $H(\mathrm{div})$-conforme, RK2-Heun routé MPI 6 passes, migration 3 passes, élagage $2\times 2\times 2$, quadrique $6\times 6$ pondérée, VTK PolyData. |
-| 15 | `module_interface_vof_3d.f90` | `global_marker_cloud_3d`, `set_initial_conditions_vof_3d`, `advect_vof_3d`, `smooth_svof_helmholtz_3d`, `smooth_diffusion_3d`, `update_physical_properties_3d`, `compute_curvature_and_csf_3d`, `write_vof_markers_vtk_3d` | Initialisation PLIC $4^3$/$8^3$, advection Weymouth-Yue 3D / CIAM / VOF-TVD, sVOF Helmholtz (PCG+GMG), CSF Balanced-Force (`face_curvature_3d`) + couplage marqueurs CVI 3D. |
-| 16 | `module_simulation_3d.f90` | `simulation_3d_t` (`init`, `init_from_config`, `step_navier_stokes`, `solve_standard_projection`, `run`, `sim3d_run_vortex_advection`, `destroy`) | Chef d'orchestre temporel (CFL + Brackbill capillaire), couplage VOF+Marqueurs+NS, mode `VORTEX_ADVECTION`, exports `.pvtr` & `_markers_*.vtk`. |
-| 17 | `covof3d_main.f90` | `program covof3d_main` | Point d'entrée CLI MPI-3. |
+| 15 | `module_interface_vof_3d.f90` | `global_marker_cloud_3d`, `set_initial_conditions_vof_3d`, `advect_vof_3d`, `smooth_svof_helmholtz_3d`, `smooth_diffusion_3d`, `update_physical_properties_3d`, `compute_curvature_and_csf_3d`, `write_vof_markers_vtk_3d` | Initialisation PLIC $4^3$/$8^3$, advection Weymouth-Yue 3D / CIAM / VOF-TVD, sVOF Helmholtz (PCG+GMG), CSF Balanced-Force (`face_curvature_3d`) + couplage marqueurs CVI 3D & normales marqueurs PLIC. |
+| 16 | `module_turbulence_3d.f90` | `compute_velocity_gradient_3d`, `update_turbulence_viscosity_3d`, `nikuradse_wall_stress_3d` | Tenseur $\nabla\mathbf{u}$ $3\times 3$ MAC, LES `WALE`, `VREMAN`, `SMAGORINSKY` (+ Van Driest, flottabilité, VOF, porosité biofilm), arêtes `mu_t_xy/xz/yz`, loi de paroi de Nikuradse. |
+| 17 | `module_biofilm_3d.f90` | `biofilm3d_init_fields`, `biofilm3d_update_porous_fields`, `biofilm3d_apply_rheology_and_sloughing`, `biofilm3d_step_growth` | Biofilm poreux actif 3D Paliers B0–B4 : Kozeny-Carman `inv_K`, Monod/Thiele, redistribution conservative FCT 3D parallèle, Herschel-Bulkley / Carreau-Yasuda, sloughing von Mises 3D. |
+| 18 | `module_scalar_vsm_3d.f90` | `scalar_vsm_3d_t`, `vsm3d_init_*`, `vsm3d_advect_rk2`, `vsm3d_migrate_mpi`, `vsm3d_project_p2g`, `vsm3d_solve_diffusion`, `vsm3d_update_flip`, `vsm3d_prune_and_reseed`, `vsm3d_solve_eulerian_ade`, `vsm3d_step_scalar`, `vsm3d_step_sediment` | Hybride lagrangien-eulérien VSM-CVI 3D (recouvrement 3D + `accumulate_cell_halo_3d`, fusion barycentrique `SUBOCTANT_2X2X2`, diffusion PCG+GMG), ADE TVD 2e anneau, sédiments Richardson-Zaki & Krone-Partheniades sur lit 2D. |
+| 19 | `module_simulation_3d.f90` | `simulation_3d_t` (`init`, `init_from_config`, `step_navier_stokes`, `solve_standard_projection`, `run`, `sim3d_run_vortex_advection`, `sim3d_run_scalar_rotation`, `destroy`) | Chef d'orchestre multiphysique 3D : VOF+Marqueurs, LES 3D, Biofilm B0–B4, VSM-CVI 3D, Sédiments, modes `VORTEX_ADVECTION` & `SCALAR_ROTATION_3D`. |
+| 20 | `covof3d_main.f90` | `program covof3d_main` | Point d'entrée CLI MPI-3. |
 
 ### Graphe de Dépendances (Semaine 1 → Extensions Semaines 2–3)
 
@@ -100,6 +103,12 @@ Garantie mathématique : l'ordre de mise à jour rouge/noir est **strictement in
 - **Signe de courbure CSF / Height-Function 3D & Règle Balanced-Force** : $\nabla C$ pointant vers le liquide ($C=1$), $\kappa = -\nabla\cdot(\nabla \tilde{C}/|\nabla\tilde{C}|) > 0$ pour une goutte convexe ($C=1$). Sur toute face MAC, `face_curvature_3d(k1, k2)` ne moyenne **jamais** une courbure définie avec `0.0` (cellule hors bande) : cette règle divise les courants parasites par **~57×** sur goutte statique 3D (`4.02e-04` vs `2.29e-02`).
 - **CVI 3D $H(\mathrm{div})$-conforme & Routage MPI 6 passes** : `interpolate_velocity_cvi_3d` ajoute la correction quadratique exacte sur les 3 boîtes MAC décalées (garantissant $\nabla\cdot\tilde{\mathbf{u}}_{\text{CVI}} \equiv D_{i,j,k}$ dans les 8 sous-octants dans le halo unique `0:n+1`). `advect_markers_rk2_3d` route les points prédits $X \to Y \to Z$ vers le rang propriétaire pour évaluer $\mathbf{u}_2$, puis retourne $Z \to Y \to X$, et `migrate_markers_mpi_3d` migre en 3 passes $X \to Y \to Z$.
 - **Pièges Fortran 2018 supplémentaires (S2)** : ne pas déclarer d'argument `intent(out)` dans une `pure function` (utiliser `pure subroutine`), éviter les égalités `==` entre `real(dp)` (`-Werror=compare-reals`), et écrire `label: block` (sans `do`).
+
+### 3.5 Conventions VSM-CVI 3D, LES 3D & Biofilm B0–B4 (Semaine 3)
+- **Invariance MPI de la fusion VSM (`SUBOCTANT_2X2X2`)** : lors de l'élagage d'un sous-octant dépassant `max_per_octant`, la particule fusionnée reçoit le **barycentre volumique** `(oct_x/vp, oct_y/vp, oct_z/vp)` et la moyenne pondérée `oct_mass/vp`, assurant une fusion invariante par permutation des particules après migration MPI.
+- **Flux de chute sédimentaire aux frontières MPI en $Y$** : la boucle verticale de `vsm3d_step_sediment` parcourt `j = 1 .. ny + 1` (excluant uniquement les bords physiques bas/haut) afin que les faces MPI internes en $Y$ échangent exactement le flux amont `-w_s S` entre sous-domaines (parité exacte `Rouse_L2 = 3.104e-03` sur `np=1` et `np=8`, conservation `|dM_tot|/M0 = 1.23e-13`).
+- **Ordre de mise à jour des viscosités effectives** : à chaque pas Navier-Stokes, `fields%mu` est réinitialisé à la viscosité moléculaire, puis enrichi par (1) Krieger-Dougherty (sédiments), (2) rhéologie EPS biofilm (`HERSCHEL_BULKLEY` / `CARREAU_YASUDA`), (3) `update_turbulence_viscosity_3d` (utilisant $\mu_{\text{mol}}$ pour Van Driest), et enfin (4) `compute_edge_viscosities_3d` qui calcule les arêtes harmoniques de $\mu_{\text{mol+bio}}$ et additionne `mu_t` / `mu_t_xy,xz,yz`.
+- **Piège collectif MPI sous `-O3 -Werror=function-elimination` (S3)** : ne jamais placer une réduction MPI collective (`global_max`, `global_sum`) en opérande droite d'un `.or.` / `.and.` : le court-circuit logique risque un interblocage MPI si les rangs prennent des branches différentes ; toujours évaluer la réduction avant le `if`.
 
 ---
 

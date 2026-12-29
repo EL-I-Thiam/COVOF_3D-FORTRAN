@@ -121,6 +121,8 @@ def load_pvtr_file(pvtr_path: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
     p_g = [0.0] * n_tot
     t_g = [0.0] * n_tot
     mask_g = [0] * n_tot
+    opt_names = ("Scalar_Phi", "Scalar_S", "TurbulentViscosity", "Biofilm_B")
+    opt_g: Dict[str, Optional[List[float]]] = {k: None for k in opt_names}
     dx = dy = dz = 0.0
     n_pieces = 0
 
@@ -139,6 +141,9 @@ def load_pvtr_file(pvtr_path: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
         pres = arr["Pressure"]
         temp = arr["Temperature"]
         smask = arr["SolidMask"]
+        for opt_k in opt_names:
+            if opt_k in arr and opt_g[opt_k] is None:
+                opt_g[opt_k] = [0.0] * n_tot
         loc_idx = 0
         for k in range(nz):
             kg = zs + k
@@ -154,14 +159,21 @@ def load_pvtr_file(pvtr_path: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any
                     p_g[g_idx] = pres[loc_idx]
                     t_g[g_idx] = temp[loc_idx]
                     mask_g[g_idx] = smask[loc_idx]
+                    for opt_k in opt_names:
+                        if opt_k in arr and opt_g[opt_k] is not None:
+                            opt_g[opt_k][g_idx] = arr[opt_k][loc_idx]
                     loc_idx += 1
 
-    return (nx_g, ny_g, nz_g), {
+    res_dict: Dict[str, Any] = {
         "pvtr": pvtr_path.name,
         "n_pieces": n_pieces,
         "dx": dx, "dy": dy, "dz": dz,
         "C": c_g, "u": u_g, "v": v_g, "w": w_g, "p": p_g, "T": t_g, "mask": mask_g,
     }
+    for opt_k in opt_names:
+        if opt_g[opt_k] is not None:
+            res_dict[opt_k] = opt_g[opt_k]
+    return (nx_g, ny_g, nz_g), res_dict
 
 
 def load_latest_pvtr(out_dir: Path) -> Tuple[Tuple[int, int, int], Dict[str, Any]]:
@@ -479,6 +491,132 @@ def evaluate_case(case: Dict[str, Any], out_dir: Path, np_procs: int) -> Tuple[b
         if not m_vtks:
             reasons.append("Aucun fichier VTK marqueurs produit pour dam_break_3d")
 
+    elif check == "vsm_rotation_3d":
+        assert dims is not None and field_data is not None
+        if "Scalar_Phi" not in field_data:
+            reasons.append("Champ Scalar_Phi absent du VTK")
+        else:
+            nx, ny, nz = dims
+            dx, dy, dz = field_data["dx"], field_data["dy"], field_data["dz"]
+            phi = field_data["Scalar_Phi"]
+            om = params["omega"]
+            tf = params["t_final"]
+            xc, yc, zc = params["xc"], params["yc"], params["zc"]
+            dx0, dy0 = params["x0"] - xc, params["y0"] - yc
+            xr = xc + dx0 * math.cos(om * tf) - dy0 * math.sin(om * tf)
+            yr = yc + dx0 * math.sin(om * tf) + dy0 * math.cos(om * tf)
+            r0 = params["r0"]
+            sig2 = r0 * r0 + 2.0 * params["diff"] * tf
+            amp = ((r0 * r0) / sig2) ** 1.5
+            err2 = ref2 = m_num = m_ex = 0.0
+            for k in range(nz):
+                z = (k + 0.5) * dz
+                for j in range(ny):
+                    y = (j + 0.5) * dy
+                    for i in range(nx):
+                        x = (i + 0.5) * dx
+                        r2 = (x - xr) ** 2 + (y - yr) ** 2 + (z - zc) ** 2
+                        pe = amp * math.exp(-0.5 * r2 / sig2)
+                        pn = phi[_idx(i, j, k, nx, ny)]
+                        err2 += (pn - pe) ** 2
+                        ref2 += pe * pe
+                        m_num += pn
+                        m_ex += pe
+            rel_l2 = math.sqrt(err2 / max(1.0e-30, ref2))
+            rel_dm = abs(m_num - m_ex) / max(1.0e-30, m_ex)
+            peak_phi = max(phi)
+            metrics["rel_l2_phi"] = rel_l2
+            metrics["rel_dm_phi"] = rel_dm
+            metrics["peak_phi"] = peak_phi
+            if rel_l2 > params["max_rel_l2"]:
+                reasons.append(f"rel_l2_phi={rel_l2:.4e} > {params['max_rel_l2']:.4e}")
+            if peak_phi < params["min_peak"]:
+                reasons.append(f"peak_phi={peak_phi:.4f} < {params['min_peak']:.4f}")
+            if rel_dm > params["max_rel_dm"]:
+                reasons.append(f"rel_dm_phi={rel_dm:.4e} > {params['max_rel_dm']:.4e}")
+
+    elif check == "sediment_rouse_3d":
+        assert dims is not None and field_data is not None
+        if "Scalar_S" not in field_data:
+            reasons.append("Champ Scalar_S absent du VTK")
+        else:
+            nx, ny, nz = dims
+            s_arr = field_data["Scalar_S"]
+            s_bot = sum(s_arr[_idx(i, 0, k, nx, ny)] for k in range(nz) for i in range(nx)) / (nx * nz)
+            s_top = sum(s_arr[_idx(i, ny - 1, k, nx, ny)] for k in range(nz) for i in range(nx)) / (nx * nz)
+            s_mean = sum(s_arr) / len(s_arr)
+            strat_ratio = s_bot / max(1.0e-12, s_top)
+            dep_frac = 1.0 - s_mean / max(1.0e-12, params["s0"])
+            metrics["s_strat_ratio"] = strat_ratio
+            metrics["s_dep_frac"] = dep_frac
+            if strat_ratio < params["min_strat_ratio"]:
+                reasons.append(f"strat_ratio={strat_ratio:.3f} < {params['min_strat_ratio']:.3f}")
+            if not (0.01 < dep_frac < 0.60):
+                reasons.append(f"dep_frac={dep_frac:.4f} hors (0.01, 0.60)")
+            if min(s_arr) < -1.0e-12 or max(s_arr) > params["s_max"] + 1.0e-9:
+                reasons.append(f"Bornitude Scalar_S violee: [{min(s_arr):.3e}, {max(s_arr):.3e}]")
+
+    elif check == "les_wale_3d":
+        assert dims is not None and field_data is not None
+        if "TurbulentViscosity" not in field_data:
+            reasons.append("Champ TurbulentViscosity absent du VTK")
+        else:
+            nx, ny, nz = dims
+            mut = field_data["TurbulentViscosity"]
+            ic, kc = nx // 2, nz // 2
+            u_min = min(field_data["u"][_idx(ic, j, kc, nx, ny)] for j in range(ny))
+            max_mut = max(mut)
+            min_mut = min(mut)
+            metrics["u_min_centerline"] = u_min
+            metrics["max_mu_t"] = max_mut
+            lo, hi = params["umin_range"]
+            if not (lo <= u_min <= hi):
+                reasons.append(f"u_min={u_min:.5f} hors [{lo}, {hi}]")
+            if min_mut < -1.0e-15:
+                reasons.append(f"min_mu_t={min_mut:.3e} < 0")
+            if max_mut < params["min_max_mut"]:
+                reasons.append(f"max_mu_t={max_mut:.3e} < {params['min_max_mut']:.3e}")
+
+    elif check == "biofilm_coupled_3d":
+        assert dims is not None and field_data is not None
+        if "Biofilm_B" not in field_data or "Scalar_Phi" not in field_data:
+            reasons.append("Champs Biofilm_B ou Scalar_Phi absents du VTK")
+        else:
+            nx, ny, nz = dims
+            dy = field_data["dy"]
+            b_arr = field_data["Biofilm_B"]
+            phi_arr = field_data["Scalar_Phi"]
+            u_arr = field_data["u"]
+            u_bio = u_bulk = phi_bio = phi_top = 0.0
+            n_bio = n_bulk = n_top = 0
+            for k in range(nz):
+                for j in range(ny):
+                    yc = (j + 0.5) * dy
+                    for i in range(nx):
+                        idx = _idx(i, j, k, nx, ny)
+                        if yc <= params["layer_y"]:
+                            u_bio += abs(u_arr[idx])
+                            phi_bio += phi_arr[idx]
+                            n_bio += 1
+                        else:
+                            u_bulk += abs(u_arr[idx])
+                            n_bulk += 1
+                        if j == ny - 1:
+                            phi_top += phi_arr[idx]
+                            n_top += 1
+            vel_ratio = (u_bio / max(1, n_bio)) / max(1.0e-12, u_bulk / max(1, n_bulk))
+            phi_ratio = (phi_bio / max(1, n_bio)) / max(1.0e-12, phi_top / max(1, n_top))
+            max_b = max(b_arr)
+            metrics["bio_vel_ratio"] = vel_ratio
+            metrics["bio_phi_ratio"] = phi_ratio
+            metrics["bio_max_B"] = max_b
+            if vel_ratio > params["max_bio_vel_ratio"]:
+                reasons.append(f"bio_vel_ratio={vel_ratio:.3f} > {params['max_bio_vel_ratio']:.3f}")
+            if phi_ratio > params["max_phi_bio_ratio"]:
+                reasons.append(f"bio_phi_ratio={phi_ratio:.4f} > {params['max_phi_bio_ratio']:.4f}")
+            if max_b > params["b_ceiling"] + 1.0e-5 or min(b_arr) < -1.0e-12:
+                reasons.append(f"Bornitude Biofilm_B violee: [{min(b_arr):.3e}, {max_b:.5f}]")
+
     return len(reasons) == 0, metrics, reasons
 
 
@@ -492,7 +630,7 @@ def check_baseline_drift(
     drifts: List[str] = []
     ref = baseline[case_id]
     for key in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l2_u", "mean_nusselt",
-                "rel_l1_vof", "laplace_dp"):
+                "rel_l1_vof", "laplace_dp", "rel_l2_phi", "s_strat_ratio", "max_mu_t", "bio_phi_ratio"):
         if key in metrics and key in ref:
             v_cur = metrics[key]
             v_ref = ref[key]
@@ -549,6 +687,14 @@ def write_reports(results: List[Dict[str, Any]], ctest_res: Optional[Tuple[bool,
             parts.append(f"mk={int(m['n_markers'])}")
         if "vol_liq" in m:
             parts.append(f"|dV|/V0={m['rel_dv']:.2e}, KE={m['kinetic_energy']:.2f}")
+        if "rel_l2_phi" in m:
+            parts.append(f"L2_phi={m['rel_l2_phi']:.4f}, pk={m['peak_phi']:.3f}, |dM|/M0={m['rel_dm_phi']:.2e}")
+        if "s_strat_ratio" in m:
+            parts.append(f"S_bot/top={m['s_strat_ratio']:.2f}, dep={100.0*m['s_dep_frac']:.1f}%")
+        if "max_mu_t" in m:
+            parts.append(f"max_mut={m['max_mu_t']:.2e}")
+        if "bio_phi_ratio" in m:
+            parts.append(f"u_bio/u={m['bio_vel_ratio']:.3f}, phi_b/t={m['bio_phi_ratio']:.3f}, maxB={m['bio_max_B']:.3f}")
         if "parity_max_diff" in m:
             parts.append(f"MPI_diff={m['parity_max_diff']:.2e}")
         parts.append(f"div={m.get('max_div', 0.0):.2e}")
@@ -643,7 +789,7 @@ def main() -> int:
                     tol_p = float(case["params"].get("parity_tol", 1.0e-8))
                     max_diff = 0.0
                     for k in ("kinetic_energy", "max_u", "u_min_centerline", "rel_l1_vof", "rel_dv",
-                              "laplace_dp", "u_parasitic"):
+                              "laplace_dp", "u_parasitic", "rel_l2_phi", "peak_phi"):
                         if k in metrics and k in m1:
                             max_diff = max(max_diff, abs(metrics[k] - m1[k]))
                     if case["check"] == "leveque_vortex_3d":

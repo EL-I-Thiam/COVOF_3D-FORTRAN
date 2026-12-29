@@ -46,6 +46,9 @@ set(COVOF3D_CORE_SOURCES
     src/module_interface_reconstruction_3d.f90
     src/module_markers_3d.f90
     src/module_interface_vof_3d.f90
+    src/module_turbulence_3d.f90
+    src/module_biofilm_3d.f90
+    src/module_scalar_vsm_3d.f90
     src/module_simulation_3d.f90
 )
 
@@ -172,6 +175,26 @@ if(COVOF3D_ENABLE_TESTS)
         add_test(
             NAME s2_j34_markers_cvi_3d_np${NP}
             COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_markers_cvi_3d>
+        )
+    endforeach()
+
+    add_executable(test_scalar_vsm_3d tests/test_scalar_vsm_3d.f90)
+    target_compile_options(test_scalar_vsm_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_scalar_vsm_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 8)
+        add_test(
+            NAME s3_j12_scalar_vsm_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_scalar_vsm_3d>
+        )
+    endforeach()
+
+    add_executable(test_les_biofilm_3d tests/test_les_biofilm_3d.f90)
+    target_compile_options(test_les_biofilm_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_les_biofilm_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 8)
+        add_test(
+            NAME s3_j34_les_biofilm_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP} $<TARGET_FILE:test_les_biofilm_3d>
         )
     endforeach()
 endif()

@@ -16,12 +16,12 @@
 | **S2** | **T6** | Advection VOF 3D PLIC analytique : vortex cisaillé de LeVeque & sphère de Zalesak | `R07` | ✅ Disponible |
 | **S2** | **T7** | Goutte statique 3D (équilibre de Laplace & courants parasites CSF + Height-Function) | `R08` | ✅ Disponible |
 | **S2** | **T8** | Marqueurs CVI-RK2 3D, courbure $6\times 6$ & rupture de barrage 3D (*Dam-Break* 833:1) | `R09`, `R10` | ✅ Disponible |
-| **S3** | **T9** | Transport scalaire VSM-CVI 3D & panache sédimentaire de Rouse | `R11` *(S3)* | 🚧 À venir S3 |
-| **S3** | **T10** | Turbulence LES 3D (WALE / Smagorinsky / Vreman) en canal rugueux | `R12` *(S3)* | 🚧 À venir S3 |
-| **S3** | **T11** | Biofilm EPS 3D (perméabilité Kozeny-Carman & contrainte de von Mises) | `R13` *(S3)* | 🚧 À venir S3 |
-| **S3** | **T12** | Compressible *All-Mach* 3D (onde acoustique & bulle NASG sous C-AAL) | `R14` *(S3)* | 🚧 À venir S3 |
-| **S4** | **T13** | Cas multiphysique couplé 3D (VOF + LES + Biofilm/Sédiment) & ParaView | `R15` *(S4)* | 🚧 À venir S4 |
-| **S4** | **T14** | Étude de scaling fort/faible MPI-3 jusqu'à $128^3$ ($>8\text{M}$ DDLs) | `R16` *(S4)* | 🚧 À venir S4 |
+| **S3** | **T9** | Transport scalaire VSM-CVI 3D ($Pe=10^6$) & sédiments Rouse / Krone-Partheniades | `R11`, `R12` | ✅ Disponible |
+| **S3** | **T10** | Turbulence LES 3D (`WALE` / `VREMAN` / `SMAGORINSKY`) & cavité $Re=400$ | `R13` | ✅ Disponible |
+| **S3** | **T11** | Biofilm poreux actif 3D B0–B4 (Kozeny-Carman, Thiele, FCT, Herschel-Bulkley, von Mises) | `R14` | ✅ Disponible |
+| **S4** | **T12** | Compressible *All-Mach* 3D (onde acoustique & bulle NASG sous C-AAL) | `R15` *(S4)* | 🚧 À venir S4 |
+| **S4** | **T13** | Cas multiphysique couplé 3D (VOF + LES + Biofilm/Sédiment) & ParaView | `R16` *(S4)* | 🚧 À venir S4 |
+| **S4** | **T14** | Étude de scaling fort/faible MPI-3 jusqu'à $128^3$ ($>8\text{M}$ DDLs) | `bench_s4` *(S4)* | 🚧 À venir S4 |
 
 ---
 
@@ -448,7 +448,148 @@ mpirun -np 4 ./bin/covof3d_fortran tuto8_dam_break_3d.json
 
 ---
 
-# SEMAINES 3 à 4 — Sections Réservées (Mises à Jour Pas à Pas)
+# SEMAINE 3 — Transport Scalaire VSM-CVI 3D, Sédiments, LES 3D & Biofilm Actif B0–B4
 
-- **Semaine 3 (T9–T12)** : seront renseignés dès l'implémentation de `module_scalar_vsm_3d.f90`, `module_turbulence_3d.f90`, `module_biofilm_3d.f90` et du couplage *All-Mach* C-AAL / NASG 3D.
-- **Semaine 4 (T13–T14)** : seront renseignés lors de la validation multiphysique finale et de la campagne de scaling HPC.
+---
+
+## Tutoriel 9 (T9) — Transport Scalaire VSM-CVI 3D ($Pe = 10^6$) & Sédiments 3D (Rouse / Krone-Partheniades)
+
+### 1. Objectif pédagogique
+Comparer la préservation d'un pic gaussien 3D en rotation rigide à très grand nombre de Péclet ($Pe = 10^6$) par la méthode hybride **VSM-CVI 3D** (*Volume-Source Markers* + CVI $H(\mathrm{div})$-conforme + FLIP + `SUBOCTANT_2X2X2`) face au schéma eulérien `EULERIAN_TVD` Superbee, puis simuler la décantation et le dépôt sur lit 2D d'un panache sédimentaire 3D (Richardson-Zaki + Krone-Partheniades).
+
+### 2. Fichier JSON prêt à lancer (`tuto9_vsm_rotation_3d.json`, `R11`)
+```json
+{
+  "case_name": "tuto9_vsm_rotation_3d",
+  "mode": "SCALAR_ROTATION_3D",
+  "mesh": { "nx": 20, "ny": 20, "nz": 20, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": { "fluid1": { "rho": 1.0, "mu": 1e-3, "eos": "INCOMPRESSIBLE" } },
+  "vsm": {
+    "enabled": true, "ppdpc": 2,
+    "advection_scheme": "CVI_RK2",
+    "diffusion_time": "CRANK_NICOLSON",
+    "reseeding_mode": "SUBOCTANT_2X2X2", "max_per_octant": 4
+  },
+  "scalar_rotation": {
+    "omega": 1.5707963267948966,
+    "rot_center_x": 0.5, "rot_center_y": 0.5, "rot_center_z": 0.5,
+    "peak_center_x": 0.5, "peak_center_y": 0.72, "peak_center_z": 0.5,
+    "peak_radius": 0.10, "diffusivity": 1e-6, "scheme": "VSM_CVI"
+  },
+  "time": { "dt": 0.04, "t_final": 1.00, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET" }, "right": { "type": "DIRICHLET" },
+    "bottom": { "type": "DIRICHLET" }, "top":   { "type": "DIRICHLET" },
+    "back":   { "type": "DIRICHLET" }, "front": { "type": "DIRICHLET" }
+  },
+  "output": { "directory": "output/tuto9_vsm", "vtk_interval": 25, "log_interval": 10, "write_csv_history": true }
+}
+```
+
+### 3. Résultats mesurés (`test_scalar_vsm_3d`, `R11` & `R12`)
+- **Rotation 3D $Pe = 10^6$** :
+  - Sur $16^3$ (`test_scalar_vsm_3d`, `np=1` et `np=8`) : `VSM_CVI` obtient $E_{L_2} = \mathbf{3{,}10\times 10^{-2}}$ (pic `0,907`) contre $E_{L_2} = 2{,}23\times 10^{-1}$ (pic `0,828`) pour `EULERIAN_TVD` — soit un gain de précision de **7,2×**.
+  - Sur $20^3$ (`R11`, `np=4`) : $E_{L_2} = \mathbf{2{,}62\times 10^{-2}}$, pic **`0,938`**, parité MPI `1.28e-03`, en `1,46 s`.
+- **Sédiments 3D (Rouse + Krone-Partheniades)** :
+  - Conservation totale suspension + lit 2D (`test_scalar_vsm_3d`, `np=8`) : $|\Delta M_{\text{tot}}|/M_0 = \mathbf{1{,}23\times 10^{-13}}$, erreur de profil de Rouse $E_{L_2} = \mathbf{3{,}10\times 10^{-3}}$ (identique sur `np=1` et `np=8`).
+  - Cas `R12` ($12\times 24\times 12$, Richardson-Zaki) : stratification $S_{\text{fond}}/S_{\text{haut}} = 1{,}33$, dépôt `2,8 %` en `0,21 s`.
+
+---
+
+## Tutoriel 10 (T10) — Turbulence LES 3D (`WALE` / `VREMAN`) sur Cavité 3D $Re = 400$
+
+### 1. Objectif pédagogique
+Vérifier l'annulation laminaire exacte des modèles sous-maille **WALE** (Nicoud & Ducros 1999) et **Vreman** (2004) en écoulement cisaillé plan, puis activer `WALE` dans une cavité cubique entraînée 3D à $Re = 400$ et visualiser `TurbulentViscosity` dans ParaView.
+
+### 2. Fichier JSON prêt à lancer (`tuto10_les_wale_cavity.json`, `R13`)
+```json
+{
+  "case_name": "tuto10_les_wale_cavity",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 16, "ny": 16, "nz": 16, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_convection": true, "convective_scheme": "UPWIND",
+    "fluid1": { "rho": 1.0, "mu": 2.5e-3, "eos": "INCOMPRESSIBLE" }
+  },
+  "turbulence": {
+    "enabled": true, "model": "WALE", "C_w": 0.325,
+    "Pr_t": 0.9, "Sc_t_phi": 0.7, "two_phase_water_only": false
+  },
+  "time": { "dt": 0.05, "t_final": 1.00, "adaptive_dt": false, "time_scheme": "GEAR" },
+  "boundary_conditions": {
+    "left":   { "type": "DIRICHLET" }, "right": { "type": "DIRICHLET" },
+    "bottom": { "type": "DIRICHLET" }, "top":   { "type": "DIRICHLET", "u": 1.0 },
+    "back":   { "type": "DIRICHLET" }, "front": { "type": "DIRICHLET" }
+  },
+  "solver": {
+    "type": "STANDARD_PROJECTION", "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG", "tol": 1e-8, "max_iter": 250,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto10_les_wale", "vtk_interval": 20, "log_interval": 10, "write_csv_history": true }
+}
+```
+
+### 3. Résultats mesurés (`test_les_biofilm_3d` & `R13`)
+- **Annulation laminaire sur Poiseuille plan 3D** (`np=1` et `np=8`) : $\max(\mu_t/\mu)_{\text{WALE}} = \mathbf{0{,}00\times 10^{0}}$, $\max(\mu_t/\mu)_{\text{VREMAN}} = \mathbf{0{,}00\times 10^{0}}$ (vs `4.23e+02` pour Smagorinsky non amorti).
+- **Cavité 3D $Re=400$ (`R13`, `np=4`)** : `u_min = -0.07704`, $\max \mu_t = 5{,}16\times 10^{-4}\,\text{Pa}\cdot\text{s}$ ($\approx 0{,}21\,\mu$), $\max|\nabla\cdot\mathbf{u}| = 1{,}24\times 10^{-10}$ en `0,26 s`.
+
+---
+
+## Tutoriel 11 (T11) — Biofilm Poreux Actif 3D (Paliers B0–B4 : Kozeny-Carman, Thiele, FCT, Herschel-Bulkley & von Mises)
+
+### 1. Objectif pédagogique
+Coupler en 3D l'hydrodynamique, le transport réactif de substrat $\Phi$ et la mécanique d'un biofilm pariétal $B(x,y,z,t)$ : freinage poreux de Darcy-Brinkman (**Kozeny-Carman**), diffusion réduite (**Millington-Quirk** $\varepsilon_f^{4/3}$), consommation **Monod**, croissance conservative **FCT 3D** plafonnée à $1 - \varepsilon_{\min}$, rhéologie **Herschel-Bulkley** et décrochement mécanique par critère de **von Mises 3D**.
+
+### 2. Fichier JSON prêt à lancer (`tuto11_biofilm_coupled_3d.json`, `R14`)
+```json
+{
+  "case_name": "tuto11_biofilm_coupled_3d",
+  "mode": "NAVIER_STOKES",
+  "mesh": { "nx": 12, "ny": 20, "nz": 12, "lx": 1.0, "ly": 1.0, "lz": 1.0 },
+  "physics": {
+    "enable_convection": true, "convective_scheme": "UPWIND",
+    "fluid1": { "rho": 1000.0, "mu": 1e-2, "eos": "INCOMPRESSIBLE" }
+  },
+  "scalar_transport": {
+    "enabled": true, "scheme": "EULERIAN_UPWIND", "diffusivity": 0.05,
+    "phase_confined": false, "mask_obstacles": false,
+    "ic_type": "UNIFORM", "ic_value": 1.0
+  },
+  "biofilm": {
+    "enabled": true, "perm_model": "KOZENY_CARMAN",
+    "K0_bio": 1e-6, "rho_bio": 1040.0, "eps_min": 0.10,
+    "ic_type": "LAYER", "ic_layer_thickness": 0.30, "ic_smooth_delta": 0.0, "ic_eps0": 0.60,
+    "diffusivity_model": "MILLINGTON_QUIRK",
+    "reaction_enabled": true, "growth_enabled": true, "kinetics_model": "MONOD",
+    "mu_max": 0.25, "yield_Y": 0.50, "Ks": 0.10, "kd": 0.01, "time_accel": 1.0,
+    "rheology_model": "HERSCHEL_BULKLEY",
+    "eps_hb_K": 0.20, "eps_hb_n": 0.70, "eps_hb_tau_y": 0.05,
+    "sigma_vm_crit": 0.50, "k_slough": 0.20
+  },
+  "time": { "dt": 0.05, "t_final": 0.50, "adaptive_dt": false, "time_scheme": "EULER" },
+  "boundary_conditions": {
+    "left":   { "type": "PERIODIC" }, "right": { "type": "PERIODIC" },
+    "bottom": { "type": "DIRICHLET" },
+    "top":    { "type": "DIRICHLET", "u": 0.5, "phi_type": "DIRICHLET", "phi": 1.0 },
+    "back":   { "type": "FREE_SLIP" }, "front": { "type": "FREE_SLIP" }
+  },
+  "solver": {
+    "type": "STANDARD_PROJECTION", "linear_solver": "BICGSTAB2",
+    "precond_type": "BT_SBP_GMG", "tol": 1e-8, "max_iter": 250,
+    "multigrid": { "enabled": true, "max_levels": 5 }
+  },
+  "output": { "directory": "output/tuto11_biofilm", "vtk_interval": 10, "log_interval": 5, "write_csv_history": true }
+}
+```
+
+### 3. Résultats mesurés (`test_les_biofilm_3d` & `R14`)
+- **Validation analytique du Module de Thiele 3D** ($\phi_T = \sqrt{2} = 1{,}4142$, `test_les_biofilm_3d`, `np=1` et `np=8`) : erreur $L_2$ relative contre $\cosh(\phi_T y)/\cosh(\phi_T L)$ égale à **`7.16e-04` (0,07 %)**.
+- **Couplage complet B0–B4 (`R14`, `np=4`)** : amortissement poreux `u_bio / u_bulk = 0.000`, déplétion de substrat `phi_bio / phi_top = 0.877`, croissance FCT bornée `max(B) = 0.668 <= 0.90`, $\max|\nabla\cdot\mathbf{u}| = 1{,}45\times 10^{-16}$ en `0,23 s`.
+- **ParaView** : charger `output/tuto11_biofilm/*.pvtr` et tracer sur une ligne verticale (`Plot Over Line` en $x=0{,}5, z=0{,}5$) les profils couplés `Biofilm_B`, `Scalar_Phi` et `Velocity_X`.
+
+---
+
+# SEMAINE 4 — Sections Réservées (Mises à Jour Pas à Pas)
+
+- **Semaine 4 (T12–T14)** : seront renseignés lors de l'implémentation du couplage compressible *All-Mach* C-AAL / NASG 3D, de la validation multiphysique finale et de la campagne de scaling HPC.

@@ -1,6 +1,6 @@
 # Guide d'Utilisation — COVOF-3D (Fortran 2018 / MPI-3)
 
-> **Version documentaire** : État **Fin de Semaine 2 (S2-J4 : VOF 3D PLIC + Marqueurs CVI 3D)** — mis à jour incrémentalement chaque semaine au fil de l'avancement du codage (Semaines 1 → 4).  
+> **Version documentaire** : État **Fin de Semaine 3 (S3-J5 : VSM-CVI 3D, Sédiments, LES 3D, Biofilm B0–B4)** — mis à jour incrémentalement chaque semaine au fil de l'avancement du codage (Semaines 1 → 4).  
 > **Standard** : ISO Fortran 2018 pur (`-std=f2018 -Werror`), parallélisme distribué MPI-3 (`use mpi_f08`), zéro dépendance externe.
 
 ---
@@ -15,8 +15,8 @@
 |---|---|---:|---|
 | **Semaine 1** | Socle MPI 3D, EOS, JSON, Halos 3-passes & 6-faces, VTK binaire `.pvtr`/`.vtr`, Multigrille Géométrique 3D (GMG), Navier-Stokes 3D (`MONOLITHIC`, `STANDARD_PROJECTION`, `AL`, `AAL`), Boussinesq thermique, Darcy-Brinkman 3D (`BOX`, `SPHERE`, `CYLINDER_X/Y/Z`, `SINUS_3D`, `ELLIPSOID`) | ✅ **Opérationnel & validé** | `bin/covof3d_fortran` (`17/17` CTest S1 + `R01..R06`) |
 | **Semaine 2** | Diphasique VOF 3D PLIC analytique (Scardovelli & Zaleski 2000), `SLIC`/`PLIC`/`ELVIRA-3D`/`LVIRA-3D`, advection `WEYMOUTH_YUE` / `CIAM` / `VOF_TVD` 3D, `sVOF` Helmholtz, tension superficielle CSF équilibrée + Height-Function 3D, **Marqueurs CVI 3D $H(\mathrm{div})$-conformes + RK2-Heun + courbure parabolique $6\times 6$ + VTK PolyData** | ✅ **Opérationnel & validé** | `module_interface_reconstruction_3d`, `module_markers_3d`, `module_interface_vof_3d` (`21/21` CTest + `R07..R10`) |
-| **Semaine 3** | Transport scalaire VSM-CVI 3D, sédiments, turbulence LES 3D (WALE / Smagorinsky / Vreman), Biofilm EPS 3D (von Mises), Compressible *All-Mach* C-AAL / NASG 3D | 🚧 *Prévu S3* | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d` |
-| **Semaine 4** | Validation industrielle 3D complète, profilage HPC, scaling fort/faible multi-nœuds, documentation finale | 🚧 *Prévu S4* | Campagne V&V finale |
+| **Semaine 3** | Transport scalaire hybride **VSM-CVI 3D** ($H(\mathrm{div})$-conforme, FLIP, `SUBOCTANT_2X2X2`, `EULERIAN_TVD`), sédiments 3D (Richardson-Zaki, Krieger-Dougherty, Krone-Partheniades sur lit 2D), **LES 3D** (`WALE`, `VREMAN`, `SMAGORINSKY` + Van Driest + Nikuradse), **Biofilm poreux actif 3D** Paliers B0–B4 (Kozeny-Carman, Monod/Thiele, FCT 3D, Herschel-Bulkley/Carreau-Yasuda, sloughing von Mises 3D) | ✅ **Opérationnel & validé** | `module_scalar_vsm_3d`, `module_turbulence_3d`, `module_biofilm_3d` (`25/25` CTest + `R11..R14`) |
+| **Semaine 4** | Compressible *All-Mach* 3D (C-AAL / NASG), validation industrielle multiphysique complète, profilage HPC, scaling fort/faible multi-nœuds, release `v1.0.0-alpha` | 🚧 *Prévu S4* | Campagne V&V finale |
 
 ---
 
@@ -198,7 +198,103 @@ Tableau JSON d'objets géométriques pénalisés par $-\frac{\mu}{K}\mathbf{u}$ 
 | `vof.marker_curvature` | `true` / `false` | Injecte la courbure parabolique locale $6\times 6$ dans le terme CSF (réduit $u_{\text{par}}$ d'un facteur **~57×**) |
 | `vof.write_markers_vtk` | `true` / `false` | Exporte le nuage 3D `<case>_markers_<step:06d>.vtk` (`POLYDATA` avec `Curvature` et `Normal`) |
 
-### 3.7 Sorties (`output`)
+### 3.7 Transport Scalaire VSM-CVI 3D & Sédiments (`vsm`, `scalar_transport`, `scalar_rotation`, `sediment`)
+
+```json
+"vsm": {
+  "enabled": true,
+  "ppdpc": 2,
+  "advection_scheme": "CVI_RK2",
+  "diffusion_time": "CRANK_NICOLSON",
+  "reseeding_mode": "SUBOCTANT_2X2X2",
+  "max_per_octant": 4
+},
+"scalar_transport": {
+  "enabled": true,
+  "scheme": "VSM_CVI",
+  "diffusivity": 1e-5,
+  "phase_confined": true,
+  "water_threshold": 0.5,
+  "mask_obstacles": true,
+  "ic_type": "UNIFORM",
+  "ic_value": 1.0
+},
+"sediment": {
+  "enabled": true,
+  "scheme": "VSM_CVI",
+  "buoyancy_mode": "BOUSSINESQ",
+  "settling_model": "RICHARDSON_ZAKI",
+  "viscosity_model": "CONSTANT",
+  "rho_s": 2650.0,
+  "S_max": 0.65,
+  "rz_exponent": 4.65,
+  "w_s0": 0.05,
+  "diffusivity": 0.02,
+  "bed_flux_enabled": true,
+  "tau_cd": -1.0,
+  "tau_ce": 0.2,
+  "M_e": 0.0
+}
+```
+- **Schémas scalaires** : `"VSM_CVI"` (recommandé à grand $Pe$), `"VSM_BILINEAR"`, `"EULERIAN_TVD"` (Superbee 2e anneau MPI), `"EULERIAN_UPWIND"`.
+- **Mode de vérification dédié** : `"mode": "SCALAR_ROTATION_3D"` avec la section `"scalar_rotation"` (`omega`, `rot_center_x/y/z`, `peak_center_x/y/z`, `peak_radius`, `diffusivity`, `scheme`).
+- **Couplages sédiments** : flottabilité `"BOUSSINESQ"` ou `"FULL_DENSITY"`, chute `"CONSTANT"` ou `"RICHARDSON_ZAKI"`, viscosité `"CONSTANT"` ou `"KRIEGER_DOUGHERTY"`, dépôt/érosion Krone-Partheniades sur lit 2D `bed_mass(i,k)`.
+
+### 3.8 Turbulence LES 3D (`turbulence`)
+
+```json
+"turbulence": {
+  "enabled": true,
+  "model": "WALE",
+  "C_w": 0.325,
+  "C_s": 0.17,
+  "C_v": 0.07,
+  "Pr_t": 0.9,
+  "Sc_t_phi": 0.7,
+  "Sc_t_S": 0.7,
+  "wall_damping": "NONE",
+  "two_phase_water_only": true,
+  "buoyancy_damping": false,
+  "wall_stress_model": "LOG_LAW",
+  "roughness_ks": 1e-3
+}
+```
+- **Modèles** : `"WALE"` (Nicoud & Ducros 1999, annulation laminaire exacte), `"VREMAN"` (2004, annulation laminaire exacte), `"SMAGORINSKY"` (option `wall_damping: "VAN_DRIEST"`).
+- **Couplages automatiques** : $\mu_{\text{eff}} = \mu + \mu_t$ aux centres et aux 3 familles d'arêtes (`xy, xz, yz`), conductivité thermique $k_{\text{eff}} = k + \mu_t C_p / Pr_t$, diffusivité scalaire $D_{\text{eff}} = D + \mu_t / (\rho Sc_t)$, amortissement poreux en biofilm.
+
+### 3.9 Biofilm Poreux Actif 3D — Paliers B0 à B4 (`biofilm`)
+
+```json
+"biofilm": {
+  "enabled": true,
+  "perm_model": "KOZENY_CARMAN",
+  "K0_bio": 1e-6,
+  "rho_bio": 1040.0,
+  "eps_min": 0.10,
+  "ic_type": "LAYER",
+  "ic_layer_thickness": 0.30,
+  "ic_eps0": 0.60,
+  "diffusivity_model": "MILLINGTON_QUIRK",
+  "reaction_enabled": true,
+  "growth_enabled": true,
+  "kinetics_model": "MONOD",
+  "mu_max": 0.25,
+  "yield_Y": 0.50,
+  "Ks": 0.10,
+  "kd": 0.01,
+  "rheology_model": "HERSCHEL_BULKLEY",
+  "eps_hb_K": 0.20,
+  "eps_hb_n": 0.70,
+  "eps_hb_tau_y": 0.05,
+  "sigma_vm_crit": 0.50,
+  "k_slough": 0.20
+}
+```
+- **Initialisations (`ic_type`)** : `"UNIFORM"`, `"LAYER"`, `"BOX"`, `"HEMISPHERE"` / `"SPHERE"`.
+- **Rhéologie EPS (`rheology_model`)** : `"NONE"`, `"HERSCHEL_BULKLEY"` (régularisation Papanastasiou), `"CARREAU_YASUDA"`.
+- **Décrochement mécanique** : critère de contrainte équivalente de **von Mises 3D complet** ($\sigma_{\mathrm{vM}} > \sigma_{\mathrm{vM,crit}}$) avec transfert optionnel vers `Scalar_S` (`couple_detachment_to_sediment`).
+
+### 3.10 Sorties (`output`)
 
 ```json
 "output": {
@@ -232,6 +328,6 @@ Avant toute campagne de calcul, vérifiez votre installation avec la suite de r�
 
 ```bash
 cd Guides_Tutos/Regression_Suite
-./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07, R09)
-./run_regression.sh --mode full   # Suite complète S1+S2 (10 cas end-to-end + parités MPI)
+./run_regression.sh --quick       # Contrôle rapide (< 10 s : R01, R02, R03, R07, R09, R11, R13)
+./run_regression.sh --mode full   # Suite complète S1+S2+S3 (14 cas end-to-end + parités MPI)
 ```

@@ -409,7 +409,7 @@ contains
     real(dp)    :: x0, y0, z0, xs, ys, zs, u1, v1, w1, u2, v2, w2
     real(dp)    :: xmin_l, xmax_l, ymin_l, ymax_l, zmin_l, zmax_l, coord
     real(dp), parameter :: eps_b = 1.0e-12_dp
-    logical     :: per_x, per_y, per_z, out_x, out_y, out_z
+    logical     :: per_x, per_y, per_z, out_x, out_y, out_z, use_old_u1
 
     integer(ip), allocatable :: rq_idx(:)
     real(dp),    allocatable :: rq_x0(:), rq_y0(:), rq_z0(:), rq_u1(:), rq_v1(:), rq_w1(:)
@@ -422,6 +422,7 @@ contains
     ymin_l = y_face(mesh, 1_ip); ymax_l = y_face(mesh, ny + 1_ip)
     zmin_l = z_face(mesh, 1_ip); zmax_l = z_face(mesh, nz + 1_ip)
     per_x = mesh%periodic_x; per_y = mesh%periodic_y; per_z = mesh%periodic_z
+    use_old_u1 = fields%has_nm1 .and. (trim(adjustl(cfg%mode)) /= "VORTEX_ADVECTION")
 
     k = max(1_ip, cloud%count)
     allocate(rq_idx(k), rq_x0(k), rq_y0(k), rq_z0(k), rq_u1(k), rq_v1(k), rq_w1(k))
@@ -431,8 +432,13 @@ contains
     do p = 1_ip, cloud%count
        if (.not. cloud%list(p)%active) cycle
        x0 = cloud%list(p)%x; y0 = cloud%list(p)%y; z0 = cloud%list(p)%z
-       call interpolate_velocity_cvi_3d(mesh, fields%u, fields%v, fields%w, &
-                                        x0, y0, z0, cfg%marker_advection_scheme, u1, v1, w1)
+       if (use_old_u1) then
+          call interpolate_velocity_cvi_3d(mesh, fields%u_old, fields%v_old, fields%w_old, &
+                                           x0, y0, z0, cfg%marker_advection_scheme, u1, v1, w1)
+       else
+          call interpolate_velocity_cvi_3d(mesh, fields%u, fields%v, fields%w, &
+                                           x0, y0, z0, cfg%marker_advection_scheme, u1, v1, w1)
+       end if
        xs = x0 + dt * u1
        ys = y0 + dt * v1
        zs = z0 + dt * w1
@@ -944,6 +950,8 @@ contains
 
     fields%marker_nx = 0.0_dp; fields%marker_ny = 0.0_dp; fields%marker_nz = 0.0_dp
     fields%marker_kappa = 0.0_dp
+    if (allocated(fields%has_marker_normal)) fields%has_marker_normal = .false.
+    if (allocated(fields%has_marker_kappa))  fields%has_marker_kappa  = .false.
     n_cells_h = 2_ip
 
     ! 3. Ajustement parabolique 3D par cellule d'interface
@@ -1036,6 +1044,7 @@ contains
              fields%marker_nx(i, j, k) = n0x
              fields%marker_ny(i, j, k) = n0y
              fields%marker_nz(i, j, k) = n0z
+             if (allocated(fields%has_marker_normal)) fields%has_marker_normal(i, j, k) = .true.
              if (n_used >= 9_ip) then
                 call solve_6x6_linear(mat, rhs, coef, ok_lin)
                 if (ok_lin) then
@@ -1045,6 +1054,7 @@ contains
                             2.0_dp * c1 * c2 * c4) / max(1.0e-30_dp, denom)
                    if (abs(kap) <= 2.5_dp / min(mesh%dx, min(mesh%dy, mesh%dz))) then
                       fields%marker_kappa(i, j, k) = kap
+                      if (allocated(fields%has_marker_kappa)) fields%has_marker_kappa(i, j, k) = .true.
                    end if
                 end if
              end if
