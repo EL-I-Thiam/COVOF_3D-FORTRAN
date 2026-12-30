@@ -22,7 +22,8 @@ module module_simulation_3d
   use module_linear_solvers_3d
   use module_interface_vof_3d, only: set_initial_conditions_vof_3d, advect_vof_3d, &
                                      update_physical_properties_3d, compute_curvature_and_csf_3d, &
-                                     write_vof_markers_vtk_3d, free_vof_markers_3d
+                                     write_vof_markers_vtk_3d, free_vof_markers_3d, &
+                                     reinit_vof_markers_on_restart_3d
   use module_compressible_3d,  only: comp3d_init_fields, comp3d_update_thermo_properties, &
                                      comp3d_step_ssp_rk3_inertial, comp3d_update_total_energy, &
                                      comp3d_update_density_from_eos
@@ -149,6 +150,7 @@ contains
        this%current_time = ck_time
        if (cfg%biofilm%enabled) call biofilm3d_update_porous_fields(this%fields, this%mesh, this%config)
        if (cfg%enable_two_phase) then
+          call reinit_vof_markers_on_restart_3d(this%fields, this%mesh, this%config)
           call update_physical_properties_3d(this%fields, this%mesh, this%config)
           call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
        else

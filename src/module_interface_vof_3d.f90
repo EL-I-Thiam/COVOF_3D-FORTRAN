@@ -39,6 +39,7 @@ module module_interface_vof_3d
   public :: compute_curvature_and_csf_3d
   public :: write_vof_markers_vtk_3d
   public :: free_vof_markers_3d
+  public :: reinit_vof_markers_on_restart_3d
 
   integer(ip),             save :: vof3d_step_counter = 0_ip
   type(marker_cloud_3d_t), save :: global_marker_cloud_3d
@@ -1001,5 +1002,19 @@ contains
   subroutine free_vof_markers_3d()
     call free_markers_3d(global_marker_cloud_3d)
   end subroutine free_vof_markers_3d
+
+  subroutine reinit_vof_markers_on_restart_3d(fields, mesh, cfg)
+    type(flow_fields_3d_t), intent(inout) :: fields
+    type(mesh_3d_t),        intent(in)    :: mesh
+    type(config_t),         intent(in)    :: cfg
+    call exchange_halos_scalar_3d(fields%C, mesh, fields%halos)
+    call apply_vof_bc_3d(fields, mesh, cfg)
+    fields%C_s     = fields%C
+    fields%C_tilde = fields%C
+    if (cfg%use_markers) then
+       call free_markers_3d(global_marker_cloud_3d)
+       call init_markers_from_vof_3d(global_marker_cloud_3d, mesh, cfg, fields)
+    end if
+  end subroutine reinit_vof_markers_on_restart_3d
 
 end module module_interface_vof_3d
