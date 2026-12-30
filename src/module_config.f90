@@ -375,12 +375,14 @@ module module_config
      real(dp)    :: steady_state_tol = 0.0_dp
      real(dp)    :: source_term   = 1.0_dp
 
-     ! Sorties
-     character(len=512) :: output_dir   = "output"
-     integer(ip)        :: vtk_interval = 50_ip
-     integer(ip)        :: log_interval = 10_ip
-     logical            :: write_csv    = .true.
-     logical            :: vtk_binary   = .true.
+     ! Sorties & Checkpoint/Restart MPI-IO
+     character(len=512) :: output_dir          = "output"
+     integer(ip)        :: vtk_interval        = 50_ip
+     integer(ip)        :: log_interval        = 10_ip
+     logical            :: write_csv           = .true.
+     logical            :: vtk_binary          = .true.
+     integer(ip)        :: checkpoint_interval = 0_ip
+     character(len=512) :: restart_file        = ""
 
      ! Sous-configurations avancées
      type(multigrid_config_t)        :: multigrid
@@ -926,8 +928,10 @@ contains
     call json_get_string(buf, "output.case_name",         cfg%case_name,    trim(def_str))
     call json_get_int(buf,    "output.vtk_interval",      cfg%vtk_interval, 50_ip)
     call json_get_int(buf,    "output.log_interval",      cfg%log_interval, 10_ip)
-    call json_get_bool(buf,   "output.write_csv_history", cfg%write_csv,    .true.)
-    call json_get_bool(buf,   "output.vtk_binary",        cfg%vtk_binary,   .true.)
+    call json_get_bool(buf,   "output.write_csv_history",    cfg%write_csv,           .true.)
+    call json_get_bool(buf,   "output.vtk_binary",           cfg%vtk_binary,          .true.)
+    call json_get_int(buf,    "output.checkpoint_interval",  cfg%checkpoint_interval, 0_ip)
+    call json_get_string(buf, "output.restart_file",         cfg%restart_file,        "")
 
     ! VSM-CVI 3D & Rotation Scalaire 3D
     call json_get_bool(buf,   "vsm.enabled",             cfg%vsm%enabled,             .false.)

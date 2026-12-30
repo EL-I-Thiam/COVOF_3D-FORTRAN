@@ -22,8 +22,30 @@ module module_multigrid_3d
   implicit none
   private
 
-  public :: mg_level_3d_t, mg_3d_t
+  public :: mg_level_3d_t, mg_coarse_agglom_t, mg_3d_t
   public :: mg_init_3d, mg_update_operator_3d, mg_vcycle_3d, mg_destroy_3d
+
+  integer(ip), parameter :: COARSE_AGGLOM_MAX_CELLS = 512_ip
+
+  !-----------------------------------------------------------------------------
+  ! Agglomération MPI du niveau grossier sur le rang 0 (Zero-Allocation)
+  ! Élimine 2*coarse_sweeps barrières halos MPI par V-cycle sur grilles grossières
+  !-----------------------------------------------------------------------------
+  type :: mg_coarse_agglom_t
+     logical     :: active = .false.
+     integer(ip) :: n_loc  = 0_ip
+     integer(ip) :: nxg = 0_ip, nyg = 0_ip, nzg = 0_ip
+     integer(ip), allocatable :: meta(:, :)
+     integer(ip), allocatable :: counts(:), displs(:)
+     integer(ip), allocatable :: op_counts(:), op_displs(:)
+     real(dp),    allocatable :: send_buf(:), recv_buf(:)
+     real(dp),    allocatable :: send_op(:),  recv_op(:)
+     real(dp),    allocatable :: g_aW(:, :, :), g_aE(:, :, :)
+     real(dp),    allocatable :: g_aS(:, :, :), g_aN(:, :, :)
+     real(dp),    allocatable :: g_aB(:, :, :), g_aF(:, :, :)
+     real(dp),    allocatable :: g_aP(:, :, :)
+     real(dp),    allocatable :: g_b(:, :, :),  g_x(:, :, :)
+  end type mg_coarse_agglom_t
 
   !-----------------------------------------------------------------------------
   ! Niveau individuel de la hiérarchie multigrille 3D
@@ -53,6 +75,7 @@ module module_multigrid_3d
      logical     :: zero_mean     = .false.
      logical     :: is_init       = .false.
      type(mg_level_3d_t), allocatable :: lvl(:)
+     type(mg_coarse_agglom_t)         :: agglom
   end type mg_3d_t
 
 contains
@@ -173,7 +196,303 @@ contains
     mg%omega         = omega
     mg%zero_mean     = zero_mean
     mg%is_init       = .true.
+
+    call init_coarse_agglom(mg%agglom, mg%lvl(mg%n_levels)%mesh)
   end subroutine mg_init_3d
+
+  !-----------------------------------------------------------------------------
+  ! Initialisation de l'agglomération du niveau grossier sur le rang 0
+  !-----------------------------------------------------------------------------
+  subroutine init_coarse_agglom(ag, cmesh)
+    type(mg_coarse_agglom_t), intent(inout) :: ag
+    type(mesh_3d_t),          intent(in)    :: cmesh
+
+    integer(ip) :: n_glob, n_procs, r, ierr, disp, cnt
+    integer(ip) :: meta_loc(6)
+    integer(ip), allocatable :: meta_tmp(:)
+
+    ag%active = .false.
+    n_procs = cmesh%size
+    n_glob  = cmesh%nx_global * cmesh%ny_global * cmesh%nz_global
+    if (n_procs <= 1_ip .or. n_glob > COARSE_AGGLOM_MAX_CELLS .or. n_glob <= 0_ip) return
+
+    ag%active = .true.
+    ag%nxg    = cmesh%nx_global
+    ag%nyg    = cmesh%ny_global
+    ag%nzg    = cmesh%nz_global
+    ag%n_loc  = cmesh%nx_local * cmesh%ny_local * cmesh%nz_local
+
+    allocate(ag%send_buf(max(1_ip, ag%n_loc)), source=0.0_dp)
+    allocate(ag%send_op(max(1_ip, 7_ip * ag%n_loc)), source=0.0_dp)
+
+    meta_loc = [cmesh%nx_local, cmesh%ny_local, cmesh%nz_local, &
+                cmesh%i_start_global, cmesh%j_start_global, cmesh%k_start_global]
+
+    if (cmesh%rank == 0_ip) then
+       allocate(meta_tmp(6_ip * n_procs), source=0_ip)
+       allocate(ag%meta(6, 0:n_procs-1), source=0_ip)
+       allocate(ag%counts(0:n_procs-1), ag%displs(0:n_procs-1), source=0_ip)
+       allocate(ag%op_counts(0:n_procs-1), ag%op_displs(0:n_procs-1), source=0_ip)
+    else
+       allocate(meta_tmp(1), source=0_ip)
+       allocate(ag%counts(1), ag%displs(1), ag%op_counts(1), ag%op_displs(1), source=0_ip)
+    end if
+
+    call MPI_Gather(meta_loc, 6_ip, MPI_INTEGER, meta_tmp, 6_ip, MPI_INTEGER, 0_ip, cmesh%comm, ierr)
+
+    if (cmesh%rank == 0_ip) then
+       disp = 0_ip
+       do r = 0_ip, n_procs - 1_ip
+          ag%meta(:, r) = meta_tmp(6_ip * r + 1_ip : 6_ip * r + 6_ip)
+          cnt = ag%meta(1, r) * ag%meta(2, r) * ag%meta(3, r)
+          ag%counts(r)    = cnt
+          ag%displs(r)    = disp
+          ag%op_counts(r) = 7_ip * cnt
+          ag%op_displs(r) = 7_ip * disp
+          disp = disp + cnt
+       end do
+       allocate(ag%recv_buf(max(1_ip, disp)), source=0.0_dp)
+       allocate(ag%recv_op(max(1_ip, 7_ip * disp)), source=0.0_dp)
+       allocate(ag%g_aW(ag%nxg, ag%nyg, ag%nzg), source=0.0_dp)
+       allocate(ag%g_aE(ag%nxg, ag%nyg, ag%nzg), source=0.0_dp)
+       allocate(ag%g_aS(ag%nxg, ag%nyg, ag%nzg), source=0.0_dp)
+       allocate(ag%g_aN(ag%nxg, ag%nyg, ag%nzg), source=0.0_dp)
+       allocate(ag%g_aB(ag%nxg, ag%nyg, ag%nzg), source=0.0_dp)
+       allocate(ag%g_aF(ag%nxg, ag%nyg, ag%nzg), source=0.0_dp)
+       allocate(ag%g_aP(ag%nxg, ag%nyg, ag%nzg), source=1.0_dp)
+       allocate(ag%g_b(ag%nxg, ag%nyg, ag%nzg),  source=0.0_dp)
+       allocate(ag%g_x(0:ag%nxg+1, 0:ag%nyg+1, 0:ag%nzg+1), source=0.0_dp)
+    else
+       allocate(ag%recv_buf(1), ag%recv_op(1), source=0.0_dp)
+    end if
+    deallocate(meta_tmp)
+  end subroutine init_coarse_agglom
+
+  !-----------------------------------------------------------------------------
+  ! Rassemblement de l'opérateur grossier 7-points sur le rang 0 (1 fois/pas)
+  !-----------------------------------------------------------------------------
+  subroutine gather_coarse_operator(ag, lv)
+    type(mg_coarse_agglom_t), intent(inout) :: ag
+    type(mg_level_3d_t),      intent(in)    :: lv
+
+    integer(ip) :: i, j, k, nx, ny, nz, pos, r, ierr
+    integer(ip) :: rnx, rny, rnz, is0, js0, ks0
+
+    if (.not. ag%active) return
+    nx = lv%mesh%nx_local; ny = lv%mesh%ny_local; nz = lv%mesh%nz_local
+
+    pos = 0_ip
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          do i = 1_ip, nx
+             ag%send_op(pos + 1_ip) = lv%aW(i, j, k)
+             ag%send_op(pos + 2_ip) = lv%aE(i, j, k)
+             ag%send_op(pos + 3_ip) = lv%aS(i, j, k)
+             ag%send_op(pos + 4_ip) = lv%aN(i, j, k)
+             ag%send_op(pos + 5_ip) = lv%aB(i, j, k)
+             ag%send_op(pos + 6_ip) = lv%aF(i, j, k)
+             ag%send_op(pos + 7_ip) = lv%aP(i, j, k)
+             pos = pos + 7_ip
+          end do
+       end do
+    end do
+
+    call MPI_Gatherv(ag%send_op, 7_ip * ag%n_loc, MPI_DOUBLE_PRECISION, &
+                     ag%recv_op, ag%op_counts, ag%op_displs, MPI_DOUBLE_PRECISION, &
+                     0_ip, lv%mesh%comm, ierr)
+
+    if (lv%mesh%rank == 0_ip) then
+       do r = 0_ip, lv%mesh%size - 1_ip
+          rnx = ag%meta(1, r); rny = ag%meta(2, r); rnz = ag%meta(3, r)
+          is0 = ag%meta(4, r) - 1_ip; js0 = ag%meta(5, r) - 1_ip; ks0 = ag%meta(6, r) - 1_ip
+          pos = ag%op_displs(r)
+          do k = 1_ip, rnz
+             do j = 1_ip, rny
+                do i = 1_ip, rnx
+                   ag%g_aW(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 1_ip)
+                   ag%g_aE(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 2_ip)
+                   ag%g_aS(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 3_ip)
+                   ag%g_aN(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 4_ip)
+                   ag%g_aB(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 5_ip)
+                   ag%g_aF(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 6_ip)
+                   ag%g_aP(is0 + i, js0 + j, ks0 + k) = ag%recv_op(pos + 7_ip)
+                   pos = pos + 7_ip
+                end do
+             end do
+          end do
+       end do
+    end if
+  end subroutine gather_coarse_operator
+
+  !-----------------------------------------------------------------------------
+  ! Résolution locale sur le rang 0 du niveau grossier (zéro barrière interne)
+  ! Parité globale Red-Black strictement identique au lisseur distribué MPI
+  !-----------------------------------------------------------------------------
+  subroutine solve_coarse_agglom(mg, lv, is_zero)
+    type(mg_3d_t),       intent(inout) :: mg
+    type(mg_level_3d_t), intent(inout) :: lv
+    logical,             intent(in)    :: is_zero
+
+    integer(ip) :: i, j, k, nx, ny, nz, pos, r, ierr, sweep, color, i_start
+    integer(ip) :: rnx, rny, rnz, is0, js0, ks0, nxg, nyg, nzg
+    real(dp)    :: om1, omega, rhs_eff, x_new, mean_x, n_tot
+
+    nx = lv%mesh%nx_local; ny = lv%mesh%ny_local; nz = lv%mesh%nz_local
+
+    pos = 0_ip
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          do i = 1_ip, nx
+             pos = pos + 1_ip
+             mg%agglom%send_buf(pos) = lv%b(i, j, k)
+          end do
+       end do
+    end do
+
+    call MPI_Gatherv(mg%agglom%send_buf, mg%agglom%n_loc, MPI_DOUBLE_PRECISION, &
+                     mg%agglom%recv_buf, mg%agglom%counts, mg%agglom%displs, &
+                     MPI_DOUBLE_PRECISION, 0_ip, lv%mesh%comm, ierr)
+
+    if (.not. is_zero) then
+       if (lv%mesh%rank == 0_ip) mg%agglom%g_x = 0.0_dp
+       pos = 0_ip
+       do k = 1_ip, nz
+          do j = 1_ip, ny
+             do i = 1_ip, nx
+                pos = pos + 1_ip
+                mg%agglom%send_buf(pos) = lv%x(i, j, k)
+             end do
+          end do
+       end do
+       call MPI_Gatherv(mg%agglom%send_buf, mg%agglom%n_loc, MPI_DOUBLE_PRECISION, &
+                        mg%agglom%recv_buf, mg%agglom%counts, mg%agglom%displs, &
+                        MPI_DOUBLE_PRECISION, 0_ip, lv%mesh%comm, ierr)
+       if (lv%mesh%rank == 0_ip) then
+          do r = 0_ip, lv%mesh%size - 1_ip
+             rnx = mg%agglom%meta(1, r); rny = mg%agglom%meta(2, r); rnz = mg%agglom%meta(3, r)
+             is0 = mg%agglom%meta(4, r) - 1_ip
+             js0 = mg%agglom%meta(5, r) - 1_ip
+             ks0 = mg%agglom%meta(6, r) - 1_ip
+             pos = mg%agglom%displs(r)
+             do k = 1_ip, rnz
+                do j = 1_ip, rny
+                   do i = 1_ip, rnx
+                      pos = pos + 1_ip
+                      mg%agglom%g_x(is0 + i, js0 + j, ks0 + k) = mg%agglom%recv_buf(pos)
+                   end do
+                end do
+             end do
+          end do
+       end if
+       ! Re-rassemblement de b après écrasement de recv_buf (cas rare n_levels==1)
+       pos = 0_ip
+       do k = 1_ip, nz
+          do j = 1_ip, ny
+             do i = 1_ip, nx
+                pos = pos + 1_ip
+                mg%agglom%send_buf(pos) = lv%b(i, j, k)
+             end do
+          end do
+       end do
+       call MPI_Gatherv(mg%agglom%send_buf, mg%agglom%n_loc, MPI_DOUBLE_PRECISION, &
+                        mg%agglom%recv_buf, mg%agglom%counts, mg%agglom%displs, &
+                        MPI_DOUBLE_PRECISION, 0_ip, lv%mesh%comm, ierr)
+    end if
+
+    if (lv%mesh%rank == 0_ip) then
+       nxg = mg%agglom%nxg; nyg = mg%agglom%nyg; nzg = mg%agglom%nzg
+       do r = 0_ip, lv%mesh%size - 1_ip
+          rnx = mg%agglom%meta(1, r); rny = mg%agglom%meta(2, r); rnz = mg%agglom%meta(3, r)
+          is0 = mg%agglom%meta(4, r) - 1_ip
+          js0 = mg%agglom%meta(5, r) - 1_ip
+          ks0 = mg%agglom%meta(6, r) - 1_ip
+          pos = mg%agglom%displs(r)
+          do k = 1_ip, rnz
+             do j = 1_ip, rny
+                do i = 1_ip, rnx
+                   pos = pos + 1_ip
+                   mg%agglom%g_b(is0 + i, js0 + j, ks0 + k) = mg%agglom%recv_buf(pos)
+                end do
+             end do
+          end do
+       end do
+
+       if (is_zero) mg%agglom%g_x = 0.0_dp
+       omega = mg%omega
+       om1   = 1.0_dp - omega
+
+       do sweep = 1_ip, mg%coarse_sweeps
+          do color = 0_ip, 1_ip
+             if (.not. (is_zero .and. sweep == 1_ip .and. color == 0_ip)) then
+                if (lv%mesh%periodic_x) then
+                   mg%agglom%g_x(0,       1:nyg, 1:nzg) = mg%agglom%g_x(nxg, 1:nyg, 1:nzg)
+                   mg%agglom%g_x(nxg + 1, 1:nyg, 1:nzg) = mg%agglom%g_x(1,   1:nyg, 1:nzg)
+                end if
+                if (lv%mesh%periodic_y) then
+                   mg%agglom%g_x(1:nxg, 0,       1:nzg) = mg%agglom%g_x(1:nxg, nyg, 1:nzg)
+                   mg%agglom%g_x(1:nxg, nyg + 1, 1:nzg) = mg%agglom%g_x(1:nxg, 1,   1:nzg)
+                end if
+                if (lv%mesh%periodic_z) then
+                   mg%agglom%g_x(1:nxg, 1:nyg, 0)       = mg%agglom%g_x(1:nxg, 1:nyg, nzg)
+                   mg%agglom%g_x(1:nxg, 1:nyg, nzg + 1) = mg%agglom%g_x(1:nxg, 1:nyg, 1)
+                end if
+             end if
+             do k = 1_ip, nzg
+                do j = 1_ip, nyg
+                   i_start = 1_ip + mod(color + j + k + 1_ip, 2_ip)
+                   do i = i_start, nxg, 2_ip
+                      rhs_eff = mg%agglom%g_b(i, j, k) &
+                              + mg%agglom%g_aW(i, j, k) * mg%agglom%g_x(i-1, j, k) &
+                              + mg%agglom%g_aE(i, j, k) * mg%agglom%g_x(i+1, j, k) &
+                              + mg%agglom%g_aS(i, j, k) * mg%agglom%g_x(i, j-1, k) &
+                              + mg%agglom%g_aN(i, j, k) * mg%agglom%g_x(i, j+1, k) &
+                              + mg%agglom%g_aB(i, j, k) * mg%agglom%g_x(i, j, k-1) &
+                              + mg%agglom%g_aF(i, j, k) * mg%agglom%g_x(i, j, k+1)
+                      x_new = rhs_eff / mg%agglom%g_aP(i, j, k)
+                      mg%agglom%g_x(i, j, k) = om1 * mg%agglom%g_x(i, j, k) + omega * x_new
+                   end do
+                end do
+             end do
+          end do
+       end do
+
+       if (mg%zero_mean) then
+          n_tot  = real(nxg, dp) * real(nyg, dp) * real(nzg, dp)
+          mean_x = sum(mg%agglom%g_x(1:nxg, 1:nyg, 1:nzg)) / max(1.0_dp, n_tot)
+          mg%agglom%g_x(1:nxg, 1:nyg, 1:nzg) = mg%agglom%g_x(1:nxg, 1:nyg, 1:nzg) - mean_x
+       end if
+
+       do r = 0_ip, lv%mesh%size - 1_ip
+          rnx = mg%agglom%meta(1, r); rny = mg%agglom%meta(2, r); rnz = mg%agglom%meta(3, r)
+          is0 = mg%agglom%meta(4, r) - 1_ip
+          js0 = mg%agglom%meta(5, r) - 1_ip
+          ks0 = mg%agglom%meta(6, r) - 1_ip
+          pos = mg%agglom%displs(r)
+          do k = 1_ip, rnz
+             do j = 1_ip, rny
+                do i = 1_ip, rnx
+                   pos = pos + 1_ip
+                   mg%agglom%recv_buf(pos) = mg%agglom%g_x(is0 + i, js0 + j, ks0 + k)
+                end do
+             end do
+          end do
+       end do
+    end if
+
+    call MPI_Scatterv(mg%agglom%recv_buf, mg%agglom%counts, mg%agglom%displs, &
+                      MPI_DOUBLE_PRECISION, mg%agglom%send_buf, mg%agglom%n_loc, &
+                      MPI_DOUBLE_PRECISION, 0_ip, lv%mesh%comm, ierr)
+
+    pos = 0_ip
+    do k = 1_ip, nz
+       do j = 1_ip, ny
+          do i = 1_ip, nx
+             pos = pos + 1_ip
+             lv%x(i, j, k) = mg%agglom%send_buf(pos)
+          end do
+       end do
+    end do
+  end subroutine solve_coarse_agglom
 
   !=============================================================================
   ! Routine : mg_update_operator_3d
@@ -272,6 +591,8 @@ contains
           end do
        end do
     end do
+
+    call gather_coarse_operator(mg%agglom, mg%lvl(mg%n_levels))
   end subroutine mg_update_operator_3d
 
   !-----------------------------------------------------------------------------
@@ -408,14 +729,18 @@ contains
     real(dp)    :: s_loc, mean_x, n_glob
 
     if (l == mg%n_levels) then
-       call rb_gs_smooth_3d(mg%lvl(l), mg%coarse_sweeps, mg%omega, skip_first_sync=is_zero)
-       if (mg%zero_mean) then
-          nx = mg%lvl(l)%mesh%nx_local; ny = mg%lvl(l)%mesh%ny_local; nz = mg%lvl(l)%mesh%nz_local
-          s_loc  = sum(mg%lvl(l)%x(1:nx, 1:ny, 1:nz))
-          n_glob = real(mg%lvl(l)%mesh%nx_global, dp) * real(mg%lvl(l)%mesh%ny_global, dp) * &
-                   real(mg%lvl(l)%mesh%nz_global, dp)
-          mean_x = global_sum(s_loc, mg%lvl(l)%mesh%comm) / max(1.0_dp, n_glob)
-          mg%lvl(l)%x(1:nx, 1:ny, 1:nz) = mg%lvl(l)%x(1:nx, 1:ny, 1:nz) - mean_x
+       if (mg%agglom%active) then
+          call solve_coarse_agglom(mg, mg%lvl(l), is_zero)
+       else
+          call rb_gs_smooth_3d(mg%lvl(l), mg%coarse_sweeps, mg%omega, skip_first_sync=is_zero)
+          if (mg%zero_mean) then
+             nx = mg%lvl(l)%mesh%nx_local; ny = mg%lvl(l)%mesh%ny_local; nz = mg%lvl(l)%mesh%nz_local
+             s_loc  = sum(mg%lvl(l)%x(1:nx, 1:ny, 1:nz))
+             n_glob = real(mg%lvl(l)%mesh%nx_global, dp) * real(mg%lvl(l)%mesh%ny_global, dp) * &
+                      real(mg%lvl(l)%mesh%nz_global, dp)
+             mean_x = global_sum(s_loc, mg%lvl(l)%mesh%comm) / max(1.0_dp, n_glob)
+             mg%lvl(l)%x(1:nx, 1:ny, 1:nz) = mg%lvl(l)%x(1:nx, 1:ny, 1:nz) - mean_x
+          end if
        end if
        return
     end if
@@ -488,6 +813,25 @@ contains
   subroutine mg_destroy_3d(mg)
     type(mg_3d_t), intent(inout) :: mg
     if (allocated(mg%lvl)) deallocate(mg%lvl)
+    if (allocated(mg%agglom%meta))      deallocate(mg%agglom%meta)
+    if (allocated(mg%agglom%counts))    deallocate(mg%agglom%counts)
+    if (allocated(mg%agglom%displs))    deallocate(mg%agglom%displs)
+    if (allocated(mg%agglom%op_counts)) deallocate(mg%agglom%op_counts)
+    if (allocated(mg%agglom%op_displs)) deallocate(mg%agglom%op_displs)
+    if (allocated(mg%agglom%send_buf))  deallocate(mg%agglom%send_buf)
+    if (allocated(mg%agglom%recv_buf))  deallocate(mg%agglom%recv_buf)
+    if (allocated(mg%agglom%send_op))   deallocate(mg%agglom%send_op)
+    if (allocated(mg%agglom%recv_op))   deallocate(mg%agglom%recv_op)
+    if (allocated(mg%agglom%g_aW))      deallocate(mg%agglom%g_aW)
+    if (allocated(mg%agglom%g_aE))      deallocate(mg%agglom%g_aE)
+    if (allocated(mg%agglom%g_aS))      deallocate(mg%agglom%g_aS)
+    if (allocated(mg%agglom%g_aN))      deallocate(mg%agglom%g_aN)
+    if (allocated(mg%agglom%g_aB))      deallocate(mg%agglom%g_aB)
+    if (allocated(mg%agglom%g_aF))      deallocate(mg%agglom%g_aF)
+    if (allocated(mg%agglom%g_aP))      deallocate(mg%agglom%g_aP)
+    if (allocated(mg%agglom%g_b))       deallocate(mg%agglom%g_b)
+    if (allocated(mg%agglom%g_x))       deallocate(mg%agglom%g_x)
+    mg%agglom%active = .false.
     mg%n_levels = 0_ip
     mg%is_init  = .false.
   end subroutine mg_destroy_3d

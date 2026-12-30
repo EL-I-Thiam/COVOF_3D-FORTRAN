@@ -361,6 +361,11 @@ Pour activer la formulation compressible tous nombres de Mach (*One-Fluid* + SSP
 2. **Historique temporel CSV (`<case>_history.csv`)** :
    - 14 colonnes : `step, time, dt, com_x, com_y, com_z, rise_velocity, bubble_volume, kinetic_energy, max_u, max_div, avg_rho_gas, avg_p_gas, mean_nusselt`.
 
+3. **Checkpoint / Restart binaire parallèle MPI-IO (`v1.0.0`)** :
+   - `"output.checkpoint_interval"` (entier, défaut `0` = désactivé) : écrit périodiquement `<output_dir>/<case_name>_ckpt_<step:06d>.bin` (plus un checkpoint garanti au pas final) via MPI-IO collectif indépendant de la topologie `px × py × pz`.
+   - `"output.restart_file"` (chaîne, défaut `""`) : recharge un fichier checkpoint MPI-IO sur un nombre quelconque de processus MPI (`np=4 -> np=8` ou `np=1`) avec continuité exacte (`GEAR/BDF2`, `AB2`, VOF, thermique, scalaire, sédiments, biofilm, compressible).
+   - **Astuce HPC (sur-souscription / machines hybrides)** : en cas de sur-souscription MPI locale, définir `OMPI_MCA_mpi_yield_when_idle=1` pour éviter toute contention de spin-lock Open MPI.
+
 ---
 
 ## 5. Vérification et Régression Utilisateur

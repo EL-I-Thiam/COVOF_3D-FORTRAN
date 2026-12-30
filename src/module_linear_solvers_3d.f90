@@ -50,8 +50,25 @@ module module_linear_solvers_3d
   public :: solve_linear_system_3d
   public :: solve_bicgstab2_3d, solve_bicgstab_3d, solve_cg_3d, solve_gmres_3d
   public :: solve_poisson_3d
+  public :: free_linear_solver_workspace_3d
+
+  ! Tampon Krylov persistant (Zero-Allocation dans la boucle temporelle, sans aliasing avec ns)
+  real(dp), allocatable, save :: kry_buf(:, :)
 
 contains
+
+  subroutine ensure_krylov_buf(n, ncols)
+    integer(ip), intent(in) :: n, ncols
+    if (allocated(kry_buf)) then
+       if (size(kry_buf, 1) >= n .and. size(kry_buf, 2) >= ncols) return
+       deallocate(kry_buf)
+    end if
+    allocate(kry_buf(max(1_ip, n), max(1_ip, ncols)))
+  end subroutine ensure_krylov_buf
+
+  subroutine free_linear_solver_workspace_3d()
+    if (allocated(kry_buf)) deallocate(kry_buf)
+  end subroutine free_linear_solver_workspace_3d
 
   !-----------------------------------------------------------------------------
   ! Lissage Red-Black Gauss-Seidel 3D (parité globale invariante MPI) sur 7-pts
@@ -138,9 +155,6 @@ contains
     integer(ip) :: i, j, k, dof, nu, nv, nw, np, n, nx, ny, nz, u_nx, v_ny, w_nz
     real(dp)    :: ax, ay, az, dvol, dt_safe, c_time, mean_rp, sum_loc, n_glob
     logical     :: is_wall, use_mg_vel, use_bgs
-    real(dp), allocatable :: rhs_u(:, :, :), rhs_v(:, :, :), rhs_w(:, :, :), rhs_p(:, :, :)
-    real(dp), allocatable :: ru(:, :, :), rv(:, :, :), rw(:, :, :), rp(:, :, :)
-    real(dp), allocatable :: pcd_tmp(:, :, :), pcd_rhs(:, :, :), rp_visc(:, :, :)
 
     n  = ns%n_owned_total
     nu = ns%n_owned_u; nv = ns%n_owned_v; nw = ns%n_owned_w; np = ns%n_owned_p
@@ -175,22 +189,19 @@ contains
 
     case (PRECOND_SSOR, PRECOND_RB_SSOR, PRECOND_BLOCK_TRIANGULAR, PRECOND_BT_SBP_GMG, PRECOND_BT_PCD_GMG)
        ax = mesh%dy * mesh%dz; ay = mesh%dx * mesh%dz; az = mesh%dx * mesh%dy
-       allocate(rhs_u(u_nx, ny, nz), rhs_v(nx, v_ny, nz), rhs_w(nx, ny, w_nz))
-       allocate(ru(0:nx+1, 0:ny+1, 0:nz+1), rv(0:nx+1, 0:ny+1, 0:nz+1), rw(0:nx+1, 0:ny+1, 0:nz+1))
-       ru = 0.0_dp; rv = 0.0_dp; rw = 0.0_dp
+       ns%pre_ru = 0.0_dp; ns%pre_rv = 0.0_dp; ns%pre_rw = 0.0_dp
 
        if (cfg%solver_type == SOLVER_MONOLITHIC .and. &
            (cfg%precond_type == PRECOND_BLOCK_TRIANGULAR .or. &
             cfg%precond_type == PRECOND_BT_SBP_GMG .or. &
             cfg%precond_type == PRECOND_BT_PCD_GMG)) then
-          allocate(rhs_p(nx, ny, nz), rp(0:nx+1, 0:ny+1, 0:nz+1))
-          rp = 0.0_dp
+          ns%pre_rp = 0.0_dp
           dof = nu + nv + nw
           do k = 1_ip, nz
              do j = 1_ip, ny
                 do i = 1_ip, nx
                    dof = dof + 1_ip
-                   rhs_p(i, j, k) = src(dof)
+                   ns%pre_rhs_p(i, j, k) = src(dof)
                 end do
              end do
           end do
@@ -204,48 +215,48 @@ contains
           !---------------------------------------------------------------------
           if (cfg%precond_type == PRECOND_BT_PCD_GMG .and. (.not. cfg%compressible) .and. &
               ns%pcd_mg%is_init .and. present(fields_opt)) then
-             allocate(pcd_tmp(0:nx+1, 0:ny+1, 0:nz+1), pcd_rhs(nx, ny, nz), rp_visc(nx, ny, nz))
-             pcd_tmp = 0.0_dp
+             ns%pre_pcd_tmp = 0.0_dp
              c_time  = merge(1.5_dp, 1.0_dp, cfg%time_scheme == TIME_SCHEME_GEAR .and. fields_opt%has_nm1)
              do k = 1_ip, nz
                 do j = 1_ip, ny
                    do i = 1_ip, nx
-                      pcd_tmp(i, j, k) = rhs_p(i, j, k) / dvol
-                      rp_visc(i, j, k) = (fields_opt%mu(i, j, k) / dvol) * rhs_p(i, j, k)
+                      ns%pre_pcd_tmp(i, j, k) = ns%pre_rhs_p(i, j, k) / dvol
+                      ns%pre_rp_visc(i, j, k) = (fields_opt%mu(i, j, k) / dvol) * ns%pre_rhs_p(i, j, k)
                    end do
                 end do
              end do
-             call sync_cell_scalar_3d(mesh, pcd_tmp, ns%halos)
-             if (mesh%is_boundary_left)   pcd_tmp(0,    :, :) = pcd_tmp(1,  :, :)
-             if (mesh%is_boundary_right)  pcd_tmp(nx+1, :, :) = pcd_tmp(nx, :, :)
-             if (mesh%is_boundary_bottom) pcd_tmp(:, 0,    :) = pcd_tmp(:, 1,  :)
-             if (mesh%is_boundary_top)    pcd_tmp(:, ny+1, :) = pcd_tmp(:, ny, :)
-             if (mesh%is_boundary_back)   pcd_tmp(:, :, 0)    = pcd_tmp(:, :, 1)
-             if (mesh%is_boundary_front)  pcd_tmp(:, :, nz+1) = pcd_tmp(:, :, nz)
+             call sync_cell_scalar_3d(mesh, ns%pre_pcd_tmp, ns%halos)
+             if (mesh%is_boundary_left)   ns%pre_pcd_tmp(0,    :, :) = ns%pre_pcd_tmp(1,  :, :)
+             if (mesh%is_boundary_right)  ns%pre_pcd_tmp(nx+1, :, :) = ns%pre_pcd_tmp(nx, :, :)
+             if (mesh%is_boundary_bottom) ns%pre_pcd_tmp(:, 0,    :) = ns%pre_pcd_tmp(:, 1,  :)
+             if (mesh%is_boundary_top)    ns%pre_pcd_tmp(:, ny+1, :) = ns%pre_pcd_tmp(:, ny, :)
+             if (mesh%is_boundary_back)   ns%pre_pcd_tmp(:, :, 0)    = ns%pre_pcd_tmp(:, :, 1)
+             if (mesh%is_boundary_front)  ns%pre_pcd_tmp(:, :, nz+1) = ns%pre_pcd_tmp(:, :, nz)
 
              if (cfg%enable_convection) then
-                call apply_Np_3d(mesh, fields_opt, pcd_tmp, pcd_rhs)
+                call apply_Np_3d(mesh, fields_opt, ns%pre_pcd_tmp, ns%pre_pcd_rhs)
              else
-                pcd_rhs = 0.0_dp
+                ns%pre_pcd_rhs = 0.0_dp
              end if
-             pcd_rhs = pcd_rhs + (c_time / dt_safe) * rhs_p
-             call mg_vcycle_3d(ns%pcd_mg, pcd_rhs, rp, n_cycles=1_ip, zero_init=.true.)
-             rp(1:nx, 1:ny, 1:nz) = rp(1:nx, 1:ny, 1:nz) + rp_visc
+             ns%pre_pcd_rhs = ns%pre_pcd_rhs + (c_time / dt_safe) * ns%pre_rhs_p
+             call mg_vcycle_3d(ns%pcd_mg, ns%pre_pcd_rhs, ns%pre_rp, n_cycles=1_ip, zero_init=.true.)
+             ns%pre_rp(1:nx, 1:ny, 1:nz) = ns%pre_rp(1:nx, 1:ny, 1:nz) + ns%pre_rp_visc
           else if ((cfg%precond_type == PRECOND_BT_SBP_GMG .or. cfg%precond_type == PRECOND_BT_PCD_GMG) .and. &
                    ns%schur_mg%is_init) then
-             call mg_vcycle_3d(ns%schur_mg, rhs_p, rp, n_cycles=1_ip, zero_init=.true.)
+             call mg_vcycle_3d(ns%schur_mg, ns%pre_rhs_p, ns%pre_rp, n_cycles=1_ip, zero_init=.true.)
           else
              call rb_gs_7pt_block(mesh, nx, ny, nz, ns%schur_aW, ns%schur_aE, ns%schur_aS, ns%schur_aN, &
-                                  ns%schur_aB, ns%schur_aF, ns%schur_aP, rhs_p, rp, 8_ip, 1.15_dp, ns%halos)
+                                  ns%schur_aB, ns%schur_aF, ns%schur_aP, ns%pre_rhs_p, ns%pre_rp, &
+                                  8_ip, 1.15_dp, ns%halos)
           end if
 
           if (.not. cfg%compressible) then
-             sum_loc = sum(rp(1:nx, 1:ny, 1:nz))
+             sum_loc = sum(ns%pre_rp(1:nx, 1:ny, 1:nz))
              n_glob  = real(mesh%nx_global, dp) * real(mesh%ny_global, dp) * real(mesh%nz_global, dp)
              mean_rp = global_sum(sum_loc, mesh%comm) / max(1.0_dp, n_glob)
-             rp(1:nx, 1:ny, 1:nz) = rp(1:nx, 1:ny, 1:nz) - mean_rp
+             ns%pre_rp(1:nx, 1:ny, 1:nz) = ns%pre_rp(1:nx, 1:ny, 1:nz) - mean_rp
           end if
-          call sync_cell_scalar_3d(mesh, rp, ns%halos)
+          call sync_cell_scalar_3d(mesh, ns%pre_rp, ns%halos)
 
           !---------------------------------------------------------------------
           ! 2. Second membres corrigés : z_u <- z_u - B_pu^T * r_p (BC_NEUMANN inclus)
@@ -263,9 +274,9 @@ contains
                               get_u_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
                    if (is_wall .or. (i == 1_ip .and. mesh%is_boundary_left) .or. &
                        (i == u_nx .and. mesh%is_boundary_right)) then
-                      rhs_u(i, j, k) = src(dof)
+                      ns%pre_rhs_u(i, j, k) = src(dof)
                    else
-                      rhs_u(i, j, k) = src(dof) - (rp(i, j, k) - rp(i-1, j, k)) * ax
+                      ns%pre_rhs_u(i, j, k) = src(dof) - (ns%pre_rp(i, j, k) - ns%pre_rp(i-1, j, k)) * ax
                    end if
                 end do
              end do
@@ -283,9 +294,9 @@ contains
                               get_v_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
                    if (is_wall .or. (j == 1_ip .and. mesh%is_boundary_bottom) .or. &
                        (j == v_ny .and. mesh%is_boundary_top)) then
-                      rhs_v(i, j, k) = src(dof)
+                      ns%pre_rhs_v(i, j, k) = src(dof)
                    else
-                      rhs_v(i, j, k) = src(dof) - (rp(i, j, k) - rp(i, j-1, k)) * ay
+                      ns%pre_rhs_v(i, j, k) = src(dof) - (ns%pre_rp(i, j, k) - ns%pre_rp(i, j-1, k)) * ay
                    end if
                 end do
              end do
@@ -303,9 +314,9 @@ contains
                               get_w_obstacle_perm_3d(mesh, cfg, i, j, k) <= 1.0e-12_dp)
                    if (is_wall .or. (k == 1_ip .and. mesh%is_boundary_back) .or. &
                        (k == w_nz .and. mesh%is_boundary_front)) then
-                      rhs_w(i, j, k) = src(dof)
+                      ns%pre_rhs_w(i, j, k) = src(dof)
                    else
-                      rhs_w(i, j, k) = src(dof) - (rp(i, j, k) - rp(i, j, k-1)) * az
+                      ns%pre_rhs_w(i, j, k) = src(dof) - (ns%pre_rp(i, j, k) - ns%pre_rp(i, j, k-1)) * az
                    end if
                 end do
              end do
@@ -321,54 +332,78 @@ contains
           use_bgs    = present(fields_opt)
 
           ! 3a. Résolution F_ww * r_w = z_w
-          call solve_vel_block_w(ns, mesh, cfg, rhs_w, rw, use_mg_vel)
+          call solve_vel_block_w(ns, mesh, cfg, use_mg_vel)
           if (use_bgs) then
-             call sync_w_3d(mesh, rw, ns%halos)
-             call apply_Fvw_3d(mesh, cfg, fields_opt, rw, rhs_v)
-             call apply_Fuw_3d(mesh, cfg, fields_opt, rw, rhs_u)
+             call sync_w_3d(mesh, ns%pre_rw, ns%halos)
+             call apply_Fvw_3d(mesh, cfg, fields_opt, ns%pre_rw, ns%pre_rhs_v)
+             call apply_Fuw_3d(mesh, cfg, fields_opt, ns%pre_rw, ns%pre_rhs_u)
           end if
 
           ! 3b. Résolution F_vv * r_v = z_v
-          call solve_vel_block_v(ns, mesh, cfg, rhs_v, rv, use_mg_vel)
+          call solve_vel_block_v(ns, mesh, cfg, use_mg_vel)
           if (use_bgs) then
-             call sync_v_3d(mesh, rv, ns%halos)
-             call apply_Fuv_3d(mesh, cfg, fields_opt, rv, rhs_u)
+             call sync_v_3d(mesh, ns%pre_rv, ns%halos)
+             call apply_Fuv_3d(mesh, cfg, fields_opt, ns%pre_rv, ns%pre_rhs_u)
           end if
 
           ! 3c. Résolution F_uu * r_u = z_u
-          call solve_vel_block_u(ns, mesh, cfg, rhs_u, ru, use_mg_vel)
+          call solve_vel_block_u(ns, mesh, cfg, use_mg_vel)
 
           dof = 0_ip
-          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, u_nx; dof = dof + 1_ip; dst(dof) = ru(i, j, k); end do; end do; end do
-          do k = 1_ip, nz; do j = 1_ip, v_ny; do i = 1_ip, nx; dof = dof + 1_ip; dst(dof) = rv(i, j, k); end do; end do; end do
-          do k = 1_ip, w_nz; do j = 1_ip, ny; do i = 1_ip, nx; dof = dof + 1_ip; dst(dof) = rw(i, j, k); end do; end do; end do
-          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, nx; dof = dof + 1_ip; dst(dof) = rp(i, j, k); end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, u_nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_ru(i, j, k)
+          end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, v_ny; do i = 1_ip, nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_rv(i, j, k)
+          end do; end do; end do
+          do k = 1_ip, w_nz; do j = 1_ip, ny; do i = 1_ip, nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_rw(i, j, k)
+          end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_rp(i, j, k)
+          end do; end do; end do
        else
           ! RB-SSOR découplé sur les blocs vitesse (et pression si monolithique)
           dof = 0_ip
-          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, u_nx; dof = dof + 1_ip; rhs_u(i,j,k) = src(dof); end do; end do; end do
-          do k = 1_ip, nz; do j = 1_ip, v_ny; do i = 1_ip, nx; dof = dof + 1_ip; rhs_v(i,j,k) = src(dof); end do; end do; end do
-          do k = 1_ip, w_nz; do j = 1_ip, ny; do i = 1_ip, nx; dof = dof + 1_ip; rhs_w(i,j,k) = src(dof); end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, u_nx
+             dof = dof + 1_ip; ns%pre_rhs_u(i,j,k) = src(dof)
+          end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, v_ny; do i = 1_ip, nx
+             dof = dof + 1_ip; ns%pre_rhs_v(i,j,k) = src(dof)
+          end do; end do; end do
+          do k = 1_ip, w_nz; do j = 1_ip, ny; do i = 1_ip, nx
+             dof = dof + 1_ip; ns%pre_rhs_w(i,j,k) = src(dof)
+          end do; end do; end do
 
           call rb_gs_7pt_block(mesh, u_nx, ny, nz, ns%u_aW, ns%u_aE, ns%u_aS, ns%u_aN, &
-                               ns%u_aB, ns%u_aF, ns%u_aP, rhs_u, ru, 2_ip, 1.0_dp, ns%halos)
+                               ns%u_aB, ns%u_aF, ns%u_aP, ns%pre_rhs_u, ns%pre_ru, 2_ip, 1.0_dp, ns%halos)
           call rb_gs_7pt_block(mesh, nx, v_ny, nz, ns%v_aW, ns%v_aE, ns%v_aS, ns%v_aN, &
-                               ns%v_aB, ns%v_aF, ns%v_aP, rhs_v, rv, 2_ip, 1.0_dp, ns%halos)
+                               ns%v_aB, ns%v_aF, ns%v_aP, ns%pre_rhs_v, ns%pre_rv, 2_ip, 1.0_dp, ns%halos)
           call rb_gs_7pt_block(mesh, nx, ny, w_nz, ns%w_aW, ns%w_aE, ns%w_aS, ns%w_aN, &
-                               ns%w_aB, ns%w_aF, ns%w_aP, rhs_w, rw, 2_ip, 1.0_dp, ns%halos)
+                               ns%w_aB, ns%w_aF, ns%w_aP, ns%pre_rhs_w, ns%pre_rw, 2_ip, 1.0_dp, ns%halos)
 
           dof = 0_ip
-          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, u_nx; dof = dof + 1_ip; dst(dof) = ru(i, j, k); end do; end do; end do
-          do k = 1_ip, nz; do j = 1_ip, v_ny; do i = 1_ip, nx; dof = dof + 1_ip; dst(dof) = rv(i, j, k); end do; end do; end do
-          do k = 1_ip, w_nz; do j = 1_ip, ny; do i = 1_ip, nx; dof = dof + 1_ip; dst(dof) = rw(i, j, k); end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, u_nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_ru(i, j, k)
+          end do; end do; end do
+          do k = 1_ip, nz; do j = 1_ip, v_ny; do i = 1_ip, nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_rv(i, j, k)
+          end do; end do; end do
+          do k = 1_ip, w_nz; do j = 1_ip, ny; do i = 1_ip, nx
+             dof = dof + 1_ip; dst(dof) = ns%pre_rw(i, j, k)
+          end do; end do; end do
 
           if (cfg%solver_type == SOLVER_MONOLITHIC) then
-             allocate(rhs_p(nx, ny, nz), rp(0:nx+1, 0:ny+1, 0:nz+1))
-             do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, nx; dof = dof + 1_ip; rhs_p(i,j,k) = src(dof); end do; end do; end do
+             do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, nx
+                dof = dof + 1_ip; ns%pre_rhs_p(i,j,k) = src(dof)
+             end do; end do; end do
              call rb_gs_7pt_block(mesh, nx, ny, nz, ns%schur_aW, ns%schur_aE, ns%schur_aS, ns%schur_aN, &
-                                  ns%schur_aB, ns%schur_aF, ns%schur_aP, rhs_p, rp, 2_ip, 1.0_dp, ns%halos)
+                                  ns%schur_aB, ns%schur_aF, ns%schur_aP, ns%pre_rhs_p, ns%pre_rp, &
+                                  2_ip, 1.0_dp, ns%halos)
              dof = nu + nv + nw
-             do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, nx; dof = dof + 1_ip; dst(dof) = rp(i, j, k); end do; end do; end do
+             do k = 1_ip, nz; do j = 1_ip, ny; do i = 1_ip, nx
+                dof = dof + 1_ip; dst(dof) = ns%pre_rp(i, j, k)
+             end do; end do; end do
           end if
        end if
 
@@ -387,114 +422,108 @@ contains
   !-----------------------------------------------------------------------------
   ! Résolution d'un bloc vitesse Fu, Fv ou Fw via GMG 3D (ou RB-GS)
   !-----------------------------------------------------------------------------
-  subroutine solve_vel_block_u(ns, mesh, cfg, rhs_u, ru, use_mg)
+  subroutine solve_vel_block_u(ns, mesh, cfg, use_mg)
     type(navier_stokes_3d_t), intent(inout) :: ns
     type(mesh_3d_t),          intent(in)    :: mesh
     type(config_t),           intent(in)    :: cfg
-    real(dp),                 intent(in)    :: rhs_u(1:ns%u_nx, 1:mesh%ny_local, 1:mesh%nz_local)
-    real(dp),                 intent(out)   :: ru(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
     logical,                  intent(in)    :: use_mg
     integer(ip) :: nx, ny, nz
-    real(dp), allocatable :: b_mg(:,:,:)
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
-    ru = 0.0_dp
+    ns%pre_ru = 0.0_dp
     if (use_mg .and. ns%u_mg%is_init) then
-       allocate(b_mg(nx, ny, nz))
-       b_mg = rhs_u(1:nx, 1:ny, 1:nz)
+       ns%pre_b_mg = ns%pre_rhs_u(1:nx, 1:ny, 1:nz)
        if (mesh%is_boundary_right) then
           if (cfg%bc_right%btype == BC_NEUMANN) then
-             b_mg(nx, :, :) = b_mg(nx, :, :) + ns%u_aE(nx, :, :) * (rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :)))
+             ns%pre_b_mg(nx, :, :) = ns%pre_b_mg(nx, :, :) + ns%u_aE(nx, :, :) * &
+                (ns%pre_rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :)))
           else
-             ru(nx+1, 1:ny, 1:nz) = rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :))
-             b_mg(nx, :, :) = b_mg(nx, :, :) + ns%u_aE(nx, :, :) * ru(nx+1, 1:ny, 1:nz)
+             ns%pre_ru(nx+1, 1:ny, 1:nz) = ns%pre_rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :))
+             ns%pre_b_mg(nx, :, :) = ns%pre_b_mg(nx, :, :) + ns%u_aE(nx, :, :) * ns%pre_ru(nx+1, 1:ny, 1:nz)
           end if
        end if
-       call mg_vcycle_3d(ns%u_mg, b_mg, ru, n_cycles=1_ip, zero_init=.true.)
+       call mg_vcycle_3d(ns%u_mg, ns%pre_b_mg, ns%pre_ru, n_cycles=1_ip, zero_init=.true.)
        if (mesh%is_boundary_right) then
           if (cfg%bc_right%btype == BC_NEUMANN) then
-             ru(nx+1, 1:ny, 1:nz) = ru(nx, 1:ny, 1:nz) + rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :))
+             ns%pre_ru(nx+1, 1:ny, 1:nz) = ns%pre_ru(nx, 1:ny, 1:nz) + &
+                ns%pre_rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :))
           else
-             ru(nx+1, 1:ny, 1:nz) = rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :))
+             ns%pre_ru(nx+1, 1:ny, 1:nz) = ns%pre_rhs_u(nx+1, :, :) / max(1.0e-30_dp, ns%u_aP(nx+1, :, :))
           end if
        end if
     else
        call rb_gs_7pt_block(mesh, ns%u_nx, ny, nz, ns%u_aW, ns%u_aE, ns%u_aS, ns%u_aN, &
-                            ns%u_aB, ns%u_aF, ns%u_aP, rhs_u, ru, 3_ip, 1.0_dp, ns%halos)
+                            ns%u_aB, ns%u_aF, ns%u_aP, ns%pre_rhs_u, ns%pre_ru, 3_ip, 1.0_dp, ns%halos)
     end if
   end subroutine solve_vel_block_u
 
-  subroutine solve_vel_block_v(ns, mesh, cfg, rhs_v, rv, use_mg)
+  subroutine solve_vel_block_v(ns, mesh, cfg, use_mg)
     type(navier_stokes_3d_t), intent(inout) :: ns
     type(mesh_3d_t),          intent(in)    :: mesh
     type(config_t),           intent(in)    :: cfg
-    real(dp),                 intent(in)    :: rhs_v(1:mesh%nx_local, 1:ns%v_ny, 1:mesh%nz_local)
-    real(dp),                 intent(out)   :: rv(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
     logical,                  intent(in)    :: use_mg
     integer(ip) :: nx, ny, nz
-    real(dp), allocatable :: b_mg(:,:,:)
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
-    rv = 0.0_dp
+    ns%pre_rv = 0.0_dp
     if (use_mg .and. ns%v_mg%is_init) then
-       allocate(b_mg(nx, ny, nz))
-       b_mg = rhs_v(1:nx, 1:ny, 1:nz)
+       ns%pre_b_mg = ns%pre_rhs_v(1:nx, 1:ny, 1:nz)
        if (mesh%is_boundary_top) then
           if (cfg%bc_top%btype == BC_NEUMANN) then
-             b_mg(:, ny, :) = b_mg(:, ny, :) + ns%v_aN(:, ny, :) * (rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :)))
+             ns%pre_b_mg(:, ny, :) = ns%pre_b_mg(:, ny, :) + ns%v_aN(:, ny, :) * &
+                (ns%pre_rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :)))
           else
-             rv(1:nx, ny+1, 1:nz) = rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :))
-             b_mg(:, ny, :) = b_mg(:, ny, :) + ns%v_aN(:, ny, :) * rv(1:nx, ny+1, 1:nz)
+             ns%pre_rv(1:nx, ny+1, 1:nz) = ns%pre_rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :))
+             ns%pre_b_mg(:, ny, :) = ns%pre_b_mg(:, ny, :) + ns%v_aN(:, ny, :) * ns%pre_rv(1:nx, ny+1, 1:nz)
           end if
        end if
-       call mg_vcycle_3d(ns%v_mg, b_mg, rv, n_cycles=1_ip, zero_init=.true.)
+       call mg_vcycle_3d(ns%v_mg, ns%pre_b_mg, ns%pre_rv, n_cycles=1_ip, zero_init=.true.)
        if (mesh%is_boundary_top) then
           if (cfg%bc_top%btype == BC_NEUMANN) then
-             rv(1:nx, ny+1, 1:nz) = rv(1:nx, ny, 1:nz) + rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :))
+             ns%pre_rv(1:nx, ny+1, 1:nz) = ns%pre_rv(1:nx, ny, 1:nz) + &
+                ns%pre_rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :))
           else
-             rv(1:nx, ny+1, 1:nz) = rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :))
+             ns%pre_rv(1:nx, ny+1, 1:nz) = ns%pre_rhs_v(:, ny+1, :) / max(1.0e-30_dp, ns%v_aP(:, ny+1, :))
           end if
        end if
     else
        call rb_gs_7pt_block(mesh, nx, ns%v_ny, nz, ns%v_aW, ns%v_aE, ns%v_aS, ns%v_aN, &
-                            ns%v_aB, ns%v_aF, ns%v_aP, rhs_v, rv, 3_ip, 1.0_dp, ns%halos)
+                            ns%v_aB, ns%v_aF, ns%v_aP, ns%pre_rhs_v, ns%pre_rv, 3_ip, 1.0_dp, ns%halos)
     end if
   end subroutine solve_vel_block_v
 
-  subroutine solve_vel_block_w(ns, mesh, cfg, rhs_w, rw, use_mg)
+  subroutine solve_vel_block_w(ns, mesh, cfg, use_mg)
     type(navier_stokes_3d_t), intent(inout) :: ns
     type(mesh_3d_t),          intent(in)    :: mesh
     type(config_t),           intent(in)    :: cfg
-    real(dp),                 intent(in)    :: rhs_w(1:mesh%nx_local, 1:mesh%ny_local, 1:ns%w_nz)
-    real(dp),                 intent(out)   :: rw(0:mesh%nx_local+1, 0:mesh%ny_local+1, 0:mesh%nz_local+1)
     logical,                  intent(in)    :: use_mg
     integer(ip) :: nx, ny, nz
-    real(dp), allocatable :: b_mg(:,:,:)
 
     nx = mesh%nx_local; ny = mesh%ny_local; nz = mesh%nz_local
-    rw = 0.0_dp
+    ns%pre_rw = 0.0_dp
     if (use_mg .and. ns%w_mg%is_init) then
-       allocate(b_mg(nx, ny, nz))
-       b_mg = rhs_w(1:nx, 1:ny, 1:nz)
+       ns%pre_b_mg = ns%pre_rhs_w(1:nx, 1:ny, 1:nz)
        if (mesh%is_boundary_front) then
           if (cfg%bc_front%btype == BC_NEUMANN) then
-             b_mg(:, :, nz) = b_mg(:, :, nz) + ns%w_aF(:, :, nz) * (rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1)))
+             ns%pre_b_mg(:, :, nz) = ns%pre_b_mg(:, :, nz) + ns%w_aF(:, :, nz) * &
+                (ns%pre_rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1)))
           else
-             rw(1:nx, 1:ny, nz+1) = rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1))
-             b_mg(:, :, nz) = b_mg(:, :, nz) + ns%w_aF(:, :, nz) * rw(1:nx, 1:ny, nz+1)
+             ns%pre_rw(1:nx, 1:ny, nz+1) = ns%pre_rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1))
+             ns%pre_b_mg(:, :, nz) = ns%pre_b_mg(:, :, nz) + ns%w_aF(:, :, nz) * ns%pre_rw(1:nx, 1:ny, nz+1)
           end if
        end if
-       call mg_vcycle_3d(ns%w_mg, b_mg, rw, n_cycles=1_ip, zero_init=.true.)
+       call mg_vcycle_3d(ns%w_mg, ns%pre_b_mg, ns%pre_rw, n_cycles=1_ip, zero_init=.true.)
        if (mesh%is_boundary_front) then
           if (cfg%bc_front%btype == BC_NEUMANN) then
-             rw(1:nx, 1:ny, nz+1) = rw(1:nx, 1:ny, nz) + rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1))
+             ns%pre_rw(1:nx, 1:ny, nz+1) = ns%pre_rw(1:nx, 1:ny, nz) + &
+                ns%pre_rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1))
           else
-             rw(1:nx, 1:ny, nz+1) = rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1))
+             ns%pre_rw(1:nx, 1:ny, nz+1) = ns%pre_rhs_w(:, :, nz+1) / max(1.0e-30_dp, ns%w_aP(:, :, nz+1))
           end if
        end if
     else
        call rb_gs_7pt_block(mesh, nx, ny, ns%w_nz, ns%w_aW, ns%w_aE, ns%w_aS, ns%w_aN, &
-                            ns%w_aB, ns%w_aF, ns%w_aP, rhs_w, rw, 3_ip, 1.0_dp, ns%halos)
+                            ns%w_aB, ns%w_aF, ns%w_aP, ns%pre_rhs_w, ns%pre_rw, 3_ip, 1.0_dp, ns%halos)
     end if
   end subroutine solve_vel_block_w
 
@@ -512,52 +541,55 @@ contains
     integer(ip),              intent(out)   :: iters
 
     integer(ip) :: n, k
-    real(dp), allocatable :: r(:), r0(:), p(:), v(:), s(:), t(:), y(:), z(:)
     real(dp) :: nrm_b, nrm_r, rho_k, rho_new, alpha, omega, beta, r0v, tt, ts, tol_abs
 
     n = ns%n_owned_total
-    allocate(r(n), r0(n), p(n), v(n), s(n), t(n), y(n), z(n))
+    call ensure_krylov_buf(n, 8_ip)
 
-    call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, x, v)
-    r = b(1:n) - v
-    nrm_b = max(1.0e-30_dp, global_norm2(b(1:n), n, mesh%comm))
-    nrm_r = global_norm2(r, n, mesh%comm)
-    tol_abs = cfg%tol * nrm_b
-    iters = 0_ip
-    if (nrm_r <= tol_abs) return
+    associate(r => kry_buf(1:n, 1), r0 => kry_buf(1:n, 2), p => kry_buf(1:n, 3), &
+              v => kry_buf(1:n, 4), s  => kry_buf(1:n, 5), t => kry_buf(1:n, 6), &
+              y => kry_buf(1:n, 7), z  => kry_buf(1:n, 8))
+      call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, x, v)
+      r = b(1:n) - v
+      nrm_b = max(1.0e-30_dp, global_norm2(b(1:n), n, mesh%comm))
+      nrm_r = global_norm2(r, n, mesh%comm)
+      tol_abs = cfg%tol * nrm_b
+      iters = 0_ip
+      if (nrm_r <= tol_abs) return
 
-    r0 = r; p = 0.0_dp; v = 0.0_dp
-    rho_k = 1.0_dp; alpha = 1.0_dp; omega = 1.0_dp
+      r0 = r; p = 0.0_dp; v = 0.0_dp
+      rho_k = 1.0_dp; alpha = 1.0_dp; omega = 1.0_dp
 
-    do k = 1_ip, cfg%max_iter
-       iters = k
-       rho_new = global_dot_product(r0, r, n, mesh%comm)
-       if (abs(rho_new) < 1.0e-30_dp .or. .not. ieee_is_finite(rho_new)) exit
-       beta = (rho_new / rho_k) * (alpha / max(1.0e-30_dp, omega))
-       p = r + beta * (p - omega * v)
-       call apply_preconditioner_3d(ns, mesh, cfg, p, y, fields_ref, dt)
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, y, v)
-       r0v = global_dot_product(r0, v, n, mesh%comm)
-       if (abs(r0v) < 1.0e-30_dp .or. .not. ieee_is_finite(r0v)) exit
-       alpha = rho_new / r0v
-       s = r - alpha * v
-       nrm_r = global_norm2(s, n, mesh%comm)
-       if (nrm_r <= tol_abs) then
-          x(1:n) = x(1:n) + alpha * y
-          exit
-       end if
-       call apply_preconditioner_3d(ns, mesh, cfg, s, z, fields_ref, dt)
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, t)
-       tt = global_dot_product(t, t, n, mesh%comm)
-       ts = global_dot_product(t, s, n, mesh%comm)
-       if (abs(tt) < 1.0e-30_dp) exit
-       omega = ts / tt
-       x(1:n) = x(1:n) + alpha * y + omega * z
-       r = s - omega * t
-       nrm_r = global_norm2(r, n, mesh%comm)
-       if (nrm_r <= tol_abs .or. abs(omega) < 1.0e-30_dp) exit
-       rho_k = rho_new
-    end do
+      do k = 1_ip, cfg%max_iter
+         iters = k
+         rho_new = global_dot_product(r0, r, n, mesh%comm)
+         if (abs(rho_new) < 1.0e-30_dp .or. .not. ieee_is_finite(rho_new)) exit
+         beta = (rho_new / rho_k) * (alpha / max(1.0e-30_dp, omega))
+         p = r + beta * (p - omega * v)
+         call apply_preconditioner_3d(ns, mesh, cfg, p, y, fields_ref, dt)
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, y, v)
+         r0v = global_dot_product(r0, v, n, mesh%comm)
+         if (abs(r0v) < 1.0e-30_dp .or. .not. ieee_is_finite(r0v)) exit
+         alpha = rho_new / r0v
+         s = r - alpha * v
+         nrm_r = global_norm2(s, n, mesh%comm)
+         if (nrm_r <= tol_abs) then
+            x(1:n) = x(1:n) + alpha * y
+            exit
+         end if
+         call apply_preconditioner_3d(ns, mesh, cfg, s, z, fields_ref, dt)
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, t)
+         tt = global_dot_product(t, t, n, mesh%comm)
+         ts = global_dot_product(t, s, n, mesh%comm)
+         if (abs(tt) < 1.0e-30_dp) exit
+         omega = ts / tt
+         x(1:n) = x(1:n) + alpha * y + omega * z
+         r = s - omega * t
+         nrm_r = global_norm2(r, n, mesh%comm)
+         if (nrm_r <= tol_abs .or. abs(omega) < 1.0e-30_dp) exit
+         rho_k = rho_new
+      end do
+    end associate
   end subroutine solve_bicgstab_3d
 
   !=============================================================================
@@ -575,115 +607,118 @@ contains
     integer(ip),              intent(out)   :: iters
 
     integer(ip) :: n, k
-    real(dp), allocatable :: r_tilde(:), r0(:), r1(:), r2(:), u0(:), u1(:), u2(:), z(:), w_mr(:)
     real(dp) :: nrm_b, nrm_r, tol_abs
     real(dp) :: rho0, rho1, alpha, beta, gamma_v
     real(dp) :: sigma11, sigma12, sigma22, rhs1, rhs2
     real(dp) :: rn1, rn2, inv_rn1, inv_rn2, c12, b1_mr, b2_mr, det, gamma1, gamma2
 
     n = ns%n_owned_total
-    allocate(r_tilde(n), r0(n), r1(n), r2(n), u0(n), u1(n), u2(n), z(n), w_mr(n))
+    call ensure_krylov_buf(n, 9_ip)
 
-    call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, x, r1)
-    r0      = b(1:n) - r1
-    nrm_b   = max(1.0e-30_dp, global_norm2(b(1:n), n, mesh%comm))
-    nrm_r   = global_norm2(r0, n, mesh%comm)
-    tol_abs = cfg%tol * nrm_b
-    iters   = 0_ip
-    if (nrm_r <= tol_abs) return
+    associate(r_tilde => kry_buf(1:n, 1), r0 => kry_buf(1:n, 2), r1 => kry_buf(1:n, 3), &
+              r2      => kry_buf(1:n, 4), u0 => kry_buf(1:n, 5), u1 => kry_buf(1:n, 6), &
+              u2      => kry_buf(1:n, 7), z  => kry_buf(1:n, 8), w_mr => kry_buf(1:n, 9))
+      call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, x, r1)
+      r0      = b(1:n) - r1
+      nrm_b   = max(1.0e-30_dp, global_norm2(b(1:n), n, mesh%comm))
+      nrm_r   = global_norm2(r0, n, mesh%comm)
+      tol_abs = cfg%tol * nrm_b
+      iters   = 0_ip
+      if (nrm_r <= tol_abs) return
 
-    r_tilde = r0
-    u0      = 0.0_dp
-    rho0    = 1.0_dp
-    alpha   = 0.0_dp
-    gamma2  = 1.0_dp
+      r_tilde = r0
+      u0      = 0.0_dp
+      rho0    = 1.0_dp
+      alpha   = 0.0_dp
+      gamma2  = 1.0_dp
 
-    do k = 1_ip, cfg%max_iter
-       iters = k
-       rho0  = -gamma2 * rho0
-       if (abs(rho0) < 1.0e-300_dp) exit
+      do k = 1_ip, cfg%max_iter
+         iters = k
+         rho0  = -gamma2 * rho0
+         if (abs(rho0) < 1.0e-300_dp) exit
 
-       ! Demi-pas BiCG 1
-       rho1 = global_dot_product(r_tilde, r0, n, mesh%comm)
-       if (abs(rho1) < 1.0e-300_dp .or. .not. ieee_is_finite(rho1)) exit
-       beta = alpha * (rho1 / rho0)
-       rho0 = rho1
-       u0   = r0 - beta * u0
-       call apply_preconditioner_3d(ns, mesh, cfg, u0, z, fields_ref, dt)
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, u1)
-       gamma_v = global_dot_product(r_tilde, u1, n, mesh%comm)
-       if (abs(gamma_v) < 1.0e-300_dp .or. .not. ieee_is_finite(gamma_v)) exit
-       alpha  = rho0 / gamma_v
-       r0     = r0 - alpha * u1
-       x(1:n) = x(1:n) + alpha * z
-       nrm_r  = global_norm2(r0, n, mesh%comm)
-       if (nrm_r <= tol_abs) exit
+         ! Demi-pas BiCG 1
+         rho1 = global_dot_product(r_tilde, r0, n, mesh%comm)
+         if (abs(rho1) < 1.0e-300_dp .or. .not. ieee_is_finite(rho1)) exit
+         beta = alpha * (rho1 / rho0)
+         rho0 = rho1
+         u0   = r0 - beta * u0
+         call apply_preconditioner_3d(ns, mesh, cfg, u0, z, fields_ref, dt)
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, u1)
+         gamma_v = global_dot_product(r_tilde, u1, n, mesh%comm)
+         if (abs(gamma_v) < 1.0e-300_dp .or. .not. ieee_is_finite(gamma_v)) exit
+         alpha  = rho0 / gamma_v
+         r0     = r0 - alpha * u1
+         x(1:n) = x(1:n) + alpha * z
+         nrm_r  = global_norm2(r0, n, mesh%comm)
+         if (nrm_r <= tol_abs) exit
 
-       call apply_preconditioner_3d(ns, mesh, cfg, r0, z, fields_ref, dt)
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, r1)
+         call apply_preconditioner_3d(ns, mesh, cfg, r0, z, fields_ref, dt)
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, r1)
 
-       ! Demi-pas BiCG 2
-       rho1 = global_dot_product(r_tilde, r1, n, mesh%comm)
-       if (abs(rho1) < 1.0e-300_dp .or. .not. ieee_is_finite(rho1)) exit
-       beta = alpha * (rho1 / rho0)
-       rho0 = rho1
-       u0   = r0 - beta * u0
-       u1   = r1 - beta * u1
-       call apply_preconditioner_3d(ns, mesh, cfg, u1, z, fields_ref, dt)
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, u2)
-       gamma_v = global_dot_product(r_tilde, u2, n, mesh%comm)
-       if (abs(gamma_v) < 1.0e-300_dp .or. .not. ieee_is_finite(gamma_v)) exit
-       alpha = rho0 / gamma_v
-       call apply_preconditioner_3d(ns, mesh, cfg, u0, z, fields_ref, dt)
-       x(1:n) = x(1:n) + alpha * z
-       r0     = r0 - alpha * u1
-       r1     = r1 - alpha * u2
-       nrm_r  = global_norm2(r0, n, mesh%comm)
-       if (nrm_r <= tol_abs) exit
+         ! Demi-pas BiCG 2
+         rho1 = global_dot_product(r_tilde, r1, n, mesh%comm)
+         if (abs(rho1) < 1.0e-300_dp .or. .not. ieee_is_finite(rho1)) exit
+         beta = alpha * (rho1 / rho0)
+         rho0 = rho1
+         u0   = r0 - beta * u0
+         u1   = r1 - beta * u1
+         call apply_preconditioner_3d(ns, mesh, cfg, u1, z, fields_ref, dt)
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, u2)
+         gamma_v = global_dot_product(r_tilde, u2, n, mesh%comm)
+         if (abs(gamma_v) < 1.0e-300_dp .or. .not. ieee_is_finite(gamma_v)) exit
+         alpha = rho0 / gamma_v
+         call apply_preconditioner_3d(ns, mesh, cfg, u0, z, fields_ref, dt)
+         x(1:n) = x(1:n) + alpha * z
+         r0     = r0 - alpha * u1
+         r1     = r1 - alpha * u2
+         nrm_r  = global_norm2(r0, n, mesh%comm)
+         if (nrm_r <= tol_abs) exit
 
-       call apply_preconditioner_3d(ns, mesh, cfg, r1, z, fields_ref, dt)
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, r2)
+         call apply_preconditioner_3d(ns, mesh, cfg, r1, z, fields_ref, dt)
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, z, r2)
 
-       ! Minimisation MR(2) normalisée (sans débordement flottant)
-       sigma11 = global_dot_product(r1, r1, n, mesh%comm)
-       sigma12 = global_dot_product(r1, r2, n, mesh%comm)
-       sigma22 = global_dot_product(r2, r2, n, mesh%comm)
-       rhs1    = global_dot_product(r0, r1, n, mesh%comm)
-       rhs2    = global_dot_product(r0, r2, n, mesh%comm)
+         ! Minimisation MR(2) normalisée (sans débordement flottant)
+         sigma11 = global_dot_product(r1, r1, n, mesh%comm)
+         sigma12 = global_dot_product(r1, r2, n, mesh%comm)
+         sigma22 = global_dot_product(r2, r2, n, mesh%comm)
+         rhs1    = global_dot_product(r0, r1, n, mesh%comm)
+         rhs2    = global_dot_product(r0, r2, n, mesh%comm)
 
-       rn1 = sqrt(max(0.0_dp, sigma11))
-       rn2 = sqrt(max(0.0_dp, sigma22))
-       if (rn1 < 1.0e-300_dp) then
-          exit
-       else if (rn2 < 1.0e-300_dp) then
-          gamma1 = rhs1 / sigma11
-          gamma2 = 0.0_dp
-       else
-          inv_rn1 = 1.0_dp / rn1
-          inv_rn2 = 1.0_dp / rn2
-          c12     = sigma12 * inv_rn1 * inv_rn2
-          b1_mr   = rhs1 * inv_rn1
-          b2_mr   = rhs2 * inv_rn2
-          det     = 1.0_dp - c12 * c12
-          if (abs(det) < 1.0e-14_dp) then
-             gamma1 = b1_mr * inv_rn1
-             gamma2 = 0.0_dp
-          else
-             gamma1 = (b1_mr - c12 * b2_mr) / (det * rn1)
-             gamma2 = (b2_mr - c12 * b1_mr) / (det * rn2)
-          end if
-       end if
+         rn1 = sqrt(max(0.0_dp, sigma11))
+         rn2 = sqrt(max(0.0_dp, sigma22))
+         if (rn1 < 1.0e-300_dp) then
+            exit
+         else if (rn2 < 1.0e-300_dp) then
+            gamma1 = rhs1 / sigma11
+            gamma2 = 0.0_dp
+         else
+            inv_rn1 = 1.0_dp / rn1
+            inv_rn2 = 1.0_dp / rn2
+            c12     = sigma12 * inv_rn1 * inv_rn2
+            b1_mr   = rhs1 * inv_rn1
+            b2_mr   = rhs2 * inv_rn2
+            det     = 1.0_dp - c12 * c12
+            if (abs(det) < 1.0e-14_dp) then
+               gamma1 = b1_mr * inv_rn1
+               gamma2 = 0.0_dp
+            else
+               gamma1 = (b1_mr - c12 * b2_mr) / (det * rn1)
+               gamma2 = (b2_mr - c12 * b1_mr) / (det * rn2)
+            end if
+         end if
 
-       ! Mise à jour x <- x + P^{-1}(gamma1 * r0 + gamma2 * r1)
-       w_mr   = gamma1 * r0 + gamma2 * r1
-       call apply_preconditioner_3d(ns, mesh, cfg, w_mr, z, fields_ref, dt)
-       x(1:n) = x(1:n) + z
-       r0     = r0 - gamma1 * r1 - gamma2 * r2
-       u0     = u0 - gamma1 * u1 - gamma2 * u2
+         ! Mise à jour x <- x + P^{-1}(gamma1 * r0 + gamma2 * r1)
+         w_mr   = gamma1 * r0 + gamma2 * r1
+         call apply_preconditioner_3d(ns, mesh, cfg, w_mr, z, fields_ref, dt)
+         x(1:n) = x(1:n) + z
+         r0     = r0 - gamma1 * r1 - gamma2 * r2
+         u0     = u0 - gamma1 * u1 - gamma2 * u2
 
-       nrm_r = global_norm2(r0, n, mesh%comm)
-       if (nrm_r <= tol_abs .or. .not. ieee_is_finite(nrm_r) .or. abs(gamma2) < 1.0e-300_dp) exit
-    end do
+         nrm_r = global_norm2(r0, n, mesh%comm)
+         if (nrm_r <= tol_abs .or. .not. ieee_is_finite(nrm_r) .or. abs(gamma2) < 1.0e-300_dp) exit
+      end do
+    end associate
   end subroutine solve_bicgstab2_3d
 
   !=============================================================================
@@ -700,41 +735,43 @@ contains
     integer(ip),              intent(out)   :: iters
 
     integer(ip) :: n, k
-    real(dp), allocatable :: r(:), z(:), p(:), ap(:)
     real(dp) :: nrm_b, nrm_r, rz_old, rz_new, pap, alpha, beta, tol_abs
 
     n = ns%n_owned_total
-    allocate(r(n), z(n), p(n), ap(n))
+    call ensure_krylov_buf(n, 4_ip)
 
-    call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, x, ap)
-    r = b(1:n) - ap
-    nrm_b   = max(1.0e-30_dp, global_norm2(b(1:n), n, mesh%comm))
-    nrm_r   = global_norm2(r, n, mesh%comm)
-    tol_abs = cfg%tol * nrm_b
-    iters   = 0_ip
-    if (nrm_r <= tol_abs) return
+    associate(r => kry_buf(1:n, 1), z => kry_buf(1:n, 2), &
+              p => kry_buf(1:n, 3), ap => kry_buf(1:n, 4))
+      call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, x, ap)
+      r = b(1:n) - ap
+      nrm_b   = max(1.0e-30_dp, global_norm2(b(1:n), n, mesh%comm))
+      nrm_r   = global_norm2(r, n, mesh%comm)
+      tol_abs = cfg%tol * nrm_b
+      iters   = 0_ip
+      if (nrm_r <= tol_abs) return
 
-    call apply_preconditioner_3d(ns, mesh, cfg, r, z, fields_ref, dt)
-    p = z
-    rz_old = global_dot_product(r, z, n, mesh%comm)
+      call apply_preconditioner_3d(ns, mesh, cfg, r, z, fields_ref, dt)
+      p = z
+      rz_old = global_dot_product(r, z, n, mesh%comm)
 
-    do k = 1_ip, cfg%max_iter
-       iters = k
-       call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, p, ap)
-       pap = global_dot_product(p, ap, n, mesh%comm)
-       if (abs(pap) < 1.0e-30_dp) exit
-       alpha  = rz_old / pap
-       x(1:n) = x(1:n) + alpha * p
-       r      = r - alpha * ap
-       nrm_r  = global_norm2(r, n, mesh%comm)
-       if (nrm_r <= tol_abs) exit
-       call apply_preconditioner_3d(ns, mesh, cfg, r, z, fields_ref, dt)
-       rz_new = global_dot_product(r, z, n, mesh%comm)
-       if (abs(rz_old) < 1.0e-30_dp) exit
-       beta   = rz_new / rz_old
-       p      = z + beta * p
-       rz_old = rz_new
-    end do
+      do k = 1_ip, cfg%max_iter
+         iters = k
+         call ns%apply_system_matrix(mesh, cfg, fields_ref, dt, p, ap)
+         pap = global_dot_product(p, ap, n, mesh%comm)
+         if (abs(pap) < 1.0e-30_dp) exit
+         alpha  = rz_old / pap
+         x(1:n) = x(1:n) + alpha * p
+         r      = r - alpha * ap
+         nrm_r  = global_norm2(r, n, mesh%comm)
+         if (nrm_r <= tol_abs) exit
+         call apply_preconditioner_3d(ns, mesh, cfg, r, z, fields_ref, dt)
+         rz_new = global_dot_product(r, z, n, mesh%comm)
+         if (abs(rz_old) < 1.0e-30_dp) exit
+         beta   = rz_new / rz_old
+         p      = z + beta * p
+         rz_old = rz_new
+      end do
+    end associate
   end subroutine solve_cg_3d
 
   !=============================================================================

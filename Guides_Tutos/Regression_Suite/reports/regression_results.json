@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-29 21:34 UTC",
+  "timestamp": "2026-12-30 01:12 UTC",
   "passed": 20,
   "total": 20,
   "results": [
@@ -9,16 +9,16 @@
       "group": "G1_NS_MONO",
       "title": "Poiseuille plan 3D (MONOLITHIC + BiCGSTAB + BT-GMG + GEAR)",
       "np": 4,
-      "elapsed_s": 5.533,
+      "elapsed_s": 25.794,
       "passed": true,
       "metrics": {
         "steps": 30.0,
         "time": 15.0,
-        "kinetic_energy": 0.13464339315,
-        "max_u": 0.99999937997,
-        "max_div": 2.0854191266e-09,
+        "kinetic_energy": 0.13464349554,
+        "max_u": 0.99999977391,
+        "max_div": 6.4888089863e-10,
         "mean_nusselt": 0.0,
-        "rel_l2_u": 0.005348273372284934
+        "rel_l2_u": 0.005348618184412989
       },
       "reasons": []
     },
@@ -28,16 +28,16 @@
       "group": "G1_NS_PROJ",
       "title": "Poiseuille conduit carre 3D (STD_PROJ + BiCGSTAB2 + GMG + EULER)",
       "np": 4,
-      "elapsed_s": 0.755,
+      "elapsed_s": 1.733,
       "passed": true,
       "metrics": {
         "steps": 27.0,
         "time": 13.5,
         "kinetic_energy": 0.043151880655,
         "max_u": 0.73445765849,
-        "max_div": 1.2315013998e-14,
+        "max_div": 1.2655880586e-14,
         "mean_nusselt": 0.0,
-        "rel_l2_u": 0.008876955315536405
+        "rel_l2_u": 0.008876955315536714
       },
       "reasons": []
     },
@@ -47,17 +47,17 @@
       "group": "G1_NS_MPI_PARITY",
       "title": "Cavite 3D Re=100 (MONOLITHIC + GMRES + BT-GMG) & Parite MPI np=1/4",
       "np": 4,
-      "elapsed_s": 5.857,
+      "elapsed_s": 15.281,
       "passed": true,
       "metrics": {
         "steps": 15.0,
         "time": 1.5,
         "kinetic_energy": 0.018405037747,
         "max_u": 0.79655972686,
-        "max_div": 1.3665427904e-07,
+        "max_div": 1.3665428007e-07,
         "mean_nusselt": 0.0,
-        "u_min_centerline": -0.1751425755402466,
-        "parity_max_diff": 1.976954072668846e-09
+        "u_min_centerline": -0.17514257554024662,
+        "parity_max_diff": 1.9769541004244218e-09
       },
       "reasons": []
     },
@@ -67,14 +67,14 @@
       "group": "G1_THERMAL",
       "title": "Cavite thermique 3D Ra=1e4 Pr=0.71 (Boussinesq, Nu ref Tric00=2.054)",
       "np": 4,
-      "elapsed_s": 2.251,
+      "elapsed_s": 18.254,
       "passed": true,
       "metrics": {
         "steps": 30.0,
         "time": 0.6,
         "kinetic_energy": 49.71869421,
         "max_u": 18.212129891,
-        "max_div": 3.8424058824e-08,
+        "max_div": 3.8424069926e-08,
         "mean_nusselt": 2.1321195123,
         "nu_rel_err": 0.03803286869522895
       },
@@ -86,18 +86,18 @@
       "group": "G1_BRINKMAN",
       "title": "Sphere Darcy-Brinkman 3D Re=20 (OBS_SPHERE K=1e-6, MONO+BT-GMG)",
       "np": 4,
-      "elapsed_s": 2.402,
+      "elapsed_s": 15.426,
       "passed": true,
       "metrics": {
         "steps": 15.0,
         "time": 1.5,
         "kinetic_energy": 8.2335276885,
         "max_u": 1.1633285841,
-        "max_div": 9.4447001023e-08,
+        "max_div": 9.4447006799e-08,
         "mean_nusselt": 0.0,
         "solid_cells": 96.0,
         "interior_solid_cells": 36.0,
-        "max_u_solid": 0.00019747630967351755
+        "max_u_solid": 0.00019747630967353205
       },
       "reasons": []
     },
@@ -107,7 +107,7 @@
       "group": "G1_SOLVERS_ALT",
       "title": "Couplage Lagrangien Augmente (AL + BiCGSTAB2 + RB_SSOR + CENTERED)",
       "np": 4,
-      "elapsed_s": 2.239,
+      "elapsed_s": 20.026,
       "passed": true,
       "metrics": {
         "steps": 10.0,
@@ -126,7 +126,7 @@
       "group": "G2_VOF_PLIC_WY",
       "title": "Vortex 3D LeVeque (VOF PLIC + Weymouth-Yue 3D) & Parite MPI np=1/4",
       "np": 4,
-      "elapsed_s": 0.694,
+      "elapsed_s": 1.402,
       "passed": true,
       "metrics": {
         "steps": 80.0,
@@ -149,18 +149,18 @@
       "group": "G2_VOF_CSF_LAPLACE",
       "title": "Equilibre de Laplace 3D (Goutte R=0.25, CSF+HF 3D, MONO+BT-GMG)",
       "np": 4,
-      "elapsed_s": 0.684,
+      "elapsed_s": 3.569,
       "passed": true,
       "metrics": {
         "steps": 5.0,
         "time": 0.01,
         "kinetic_energy": 2.4141332978e-06,
         "max_u": 0.022858611074,
-        "max_div": 1.5601548664e-08,
+        "max_div": 1.560154872e-08,
         "mean_nusselt": 0.0,
-        "laplace_dp": 8.106948315245763,
-        "laplace_rel_err": 0.013368539405720359,
-        "u_parasitic": 0.022858611074410663
+        "laplace_dp": 8.10694831524577,
+        "laplace_rel_err": 0.013368539405721247,
+        "u_parasitic": 0.022858611074408865
       },
       "reasons": []
     },
@@ -170,20 +170,20 @@
       "group": "G2_MARKERS_CVI",
       "title": "Laplace 3D Marqueurs CVI + Courbure 6x6 + VTK PolyData & Parite MPI",
       "np": 4,
-      "elapsed_s": 1.215,
+      "elapsed_s": 3.618,
       "passed": true,
       "metrics": {
         "steps": 5.0,
         "time": 0.01,
-        "kinetic_energy": 9.0282274118e-10,
-        "max_u": 0.00040187918704,
-        "max_div": 2.9635307167e-08,
+        "kinetic_energy": 9.0282274117e-10,
+        "max_u": 0.00040187918699,
+        "max_div": 2.9635303427e-08,
         "mean_nusselt": 0.0,
-        "laplace_dp": 8.129919271219716,
-        "laplace_rel_err": 0.016239908902464517,
-        "u_parasitic": 0.00040187918703707686,
+        "laplace_dp": 8.129919271219764,
+        "laplace_rel_err": 0.016239908902470512,
+        "u_parasitic": 0.00040187918698845354,
         "n_markers": 3072.0,
-        "parity_max_diff": 2.972488033492482e-09
+        "parity_max_diff": 2.972440071857818e-09
       },
       "reasons": []
     },
@@ -193,17 +193,17 @@
       "group": "G2_DAM_BREAK_3D",
       "title": "Rupture de barrage 3D (eau/air 833:1, WY+sVOF+CVI, MONO+BT-GMG)",
       "np": 4,
-      "elapsed_s": 0.576,
+      "elapsed_s": 1.901,
       "passed": true,
       "metrics": {
         "steps": 15.0,
         "time": 0.075,
         "kinetic_energy": 12.780517733,
         "max_u": 1.3289401773,
-        "max_div": 4.9864907475e-05,
+        "max_div": 4.9864907495e-05,
         "mean_nusselt": 0.0,
-        "vol_liq": 0.0937499998939332,
-        "rel_dv": 1.1313791385229404e-09
+        "vol_liq": 0.09374999989393323,
+        "rel_dv": 1.131378842463467e-09
       },
       "reasons": []
     },
@@ -213,7 +213,7 @@
       "group": "G3_VSM_ROTATION_3D",
       "title": "Rotation 3D pic gaussien Pe=1e6 (VSM-CVI 3D) & Parite MPI np=1/4",
       "np": 4,
-      "elapsed_s": 1.66,
+      "elapsed_s": 3.752,
       "passed": true,
       "metrics": {
         "steps": 25.0,
@@ -235,7 +235,7 @@
       "group": "G3_SEDIMENT_ROUSE_3D",
       "title": "Sediments 3D (Chute Richardson-Zaki + Depot Krone-Partheniades)",
       "np": 4,
-      "elapsed_s": 0.283,
+      "elapsed_s": 0.478,
       "passed": true,
       "metrics": {
         "steps": 20.0,
@@ -255,17 +255,17 @@
       "group": "G3_LES_WALE_3D",
       "title": "Turbulence LES 3D WALE sur cavite entrainee 3D Re=400 (STD_PROJ+GMG)",
       "np": 4,
-      "elapsed_s": 0.477,
+      "elapsed_s": 1.402,
       "passed": true,
       "metrics": {
         "steps": 20.0,
         "time": 1.0,
         "kinetic_energy": 0.0064445179719,
         "max_u": 0.51668711606,
-        "max_div": 1.2446088886e-10,
+        "max_div": 1.2446092789e-10,
         "mean_nusselt": 0.0,
-        "u_min_centerline": -0.0770373415355316,
-        "max_mu_t": 0.0005157765424098057
+        "u_min_centerline": -0.07703734153553157,
+        "max_mu_t": 0.0005157765424098058
       },
       "reasons": []
     },
@@ -275,16 +275,16 @@
       "group": "G3_BIOFILM_COUPLED_3D",
       "title": "Biofilm actif 3D B0-B4 (Kozeny-Carman + Monod + FCT + HB + von Mises)",
       "np": 4,
-      "elapsed_s": 0.365,
+      "elapsed_s": 0.673,
       "passed": true,
       "metrics": {
         "steps": 10.0,
         "time": 0.5,
         "kinetic_energy": 9.9342959254e-05,
         "max_u": 0.0019934175602,
-        "max_div": 4.9994157387e-17,
+        "max_div": 4.9994157386e-17,
         "mean_nusselt": 0.0,
-        "bio_vel_ratio": 3.0475337658221056e-18,
+        "bio_vel_ratio": 3.0475337658256794e-18,
         "bio_phi_ratio": 0.8769651890253649,
         "bio_max_B": 0.6681261508580438
       },
@@ -296,14 +296,14 @@
       "group": "G3_ELOUAFA_INCOMP_BT_PCD",
       "title": "El Ouafa Incomp (MONOLITHIC + AB2 + BT_PCD_GMG + BGS 4-GMG) & Parite MPI",
       "np": 4,
-      "elapsed_s": 1.852,
+      "elapsed_s": 6.026,
       "passed": true,
       "metrics": {
         "steps": 20.0,
         "time": 1.0,
         "kinetic_energy": 0.015121044413,
         "max_u": 0.71636300025,
-        "max_div": 1.9106663626e-08,
+        "max_div": 1.9106664223e-08,
         "mean_nusselt": 0.0,
         "u_min_centerline": -0.1516317185023044,
         "parity_max_diff": 2.7755575615628914e-17
@@ -316,7 +316,7 @@
       "group": "G3_ELOUAFA_COMP_SOD_3D",
       "title": "El Ouafa Comp Fluids24 (Tube de Sod 3D, SSP-RK3 + Energie totale) & MPI",
       "np": 4,
-      "elapsed_s": 0.814,
+      "elapsed_s": 1.805,
       "passed": true,
       "metrics": {
         "steps": 50.0,
@@ -338,18 +338,18 @@
       "group": "G3_VINCENT_TENSORIAL_SVP",
       "title": "Vincent JCP14 Tenseur 4-visc SVP (NVL3, rotation rigide sphere) & MPI",
       "np": 4,
-      "elapsed_s": 8.88,
+      "elapsed_s": 40.93,
       "passed": true,
       "metrics": {
         "steps": 4.0,
         "time": 4.0,
-        "kinetic_energy": 0.03816741723,
-        "max_u": 0.47229758135,
-        "max_div": 2.8224844892e-09,
+        "kinetic_energy": 0.038167417228,
+        "max_u": 0.47229758134,
+        "max_div": 5.1459036758e-09,
         "mean_nusselt": 0.0,
-        "svp_d_ratio": 0.009674356294946479,
-        "svp_omega_z": -0.33926463155446995,
-        "parity_max_diff": 3.0000030237786746e-12
+        "svp_d_ratio": 0.009674356177581327,
+        "svp_omega_z": -0.33926463145996033,
+        "parity_max_diff": 1.000000082740371e-11
       },
       "reasons": []
     },
@@ -359,14 +359,14 @@
       "group": "G3_VINCENT_AAL_3AL_3D",
       "title": "Vincent C&F04/JCP14 3AL + Proj correctrice + Tenseur (Poiseuille) & MPI",
       "np": 4,
-      "elapsed_s": 2.606,
+      "elapsed_s": 12.036,
       "passed": true,
       "metrics": {
         "steps": 16.0,
         "time": 8.0,
         "kinetic_energy": 0.13419754259,
         "max_u": 0.99828652788,
-        "max_div": 4.4525750468e-14,
+        "max_div": 4.6447523724e-14,
         "mean_nusselt": 0.0,
         "parity_max_diff": 0.0
       },
@@ -378,7 +378,7 @@
       "group": "G4_COMP_ACOUSTIC_3D",
       "title": "Onde acoustique spherique 3D (All-Mach SSP-RK3 + Energie) & Parite MPI",
       "np": 4,
-      "elapsed_s": 0.569,
+      "elapsed_s": 1.147,
       "passed": true,
       "metrics": {
         "steps": 10.0,
@@ -400,16 +400,16 @@
       "group": "G4_MULTIPHYSICS_COUPLED_3D",
       "title": "Multiphysique 3D complete (VOF+Brinkman+LES WALE+Biofilm+VSM+Sediments)",
       "np": 4,
-      "elapsed_s": 0.471,
+      "elapsed_s": 1.056,
       "passed": true,
       "metrics": {
         "steps": 6.0,
         "time": 0.12,
         "kinetic_energy": 31.937363412,
         "max_u": 0.52283540247,
-        "max_div": 1.9644570722e-07,
+        "max_div": 1.9644570769e-07,
         "mean_nusselt": 0.0,
-        "mp_max_mut": 0.10415536904565278,
+        "mp_max_mut": 0.10415536904565213,
         "mp_max_B": 0.561422063166854,
         "mp_mean_phi": 0.7277074409403034,
         "mp_mean_S": 0.0,

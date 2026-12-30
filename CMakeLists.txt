@@ -40,6 +40,7 @@ set(COVOF3D_CORE_SOURCES
     src/module_fields_3d.f90
     src/module_mpi_comm_3d.f90
     src/module_vtk_writer_3d.f90
+    src/module_checkpoint_3d.f90
     src/module_multigrid_3d.f90
     src/module_navier_stokes_3d.f90
     src/module_linear_solvers_3d.f90
@@ -232,4 +233,30 @@ if(COVOF3D_ENABLE_TESTS)
     add_executable(bench_s4_hpc_scaling_3d tests/bench_s4_hpc_scaling_3d.f90)
     target_compile_options(bench_s4_hpc_scaling_3d PRIVATE ${COVOF3D_FLAGS})
     target_link_libraries(bench_s4_hpc_scaling_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+
+    add_executable(test_checkpoint_restart_3d tests/test_checkpoint_restart_3d.f90)
+    target_compile_options(test_checkpoint_restart_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_checkpoint_restart_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    add_test(
+        NAME s5_checkpoint_restart_write_np4
+        COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} 4
+                $<TARGET_FILE:test_checkpoint_restart_3d> --write
+    )
+    add_test(
+        NAME s5_checkpoint_restart_verify_np8
+        COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} 8
+                $<TARGET_FILE:test_checkpoint_restart_3d> --verify
+    )
+    set_tests_properties(s5_checkpoint_restart_verify_np8 PROPERTIES DEPENDS s5_checkpoint_restart_write_np4)
+
+    add_executable(test_v1_production_3d tests/test_v1_production_3d.f90)
+    target_compile_options(test_v1_production_3d PRIVATE ${COVOF3D_FLAGS})
+    target_link_libraries(test_v1_production_3d PRIVATE covof3d_core MPI::MPI_Fortran)
+    foreach(NP 1 8)
+        add_test(
+            NAME s5_v1_production_3d_np${NP}
+            COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} ${NP}
+                    $<TARGET_FILE:test_v1_production_3d>
+        )
+    endforeach()
 endif()

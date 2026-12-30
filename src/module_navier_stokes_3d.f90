@@ -67,10 +67,13 @@ module module_navier_stokes_3d
      real(dp), allocatable :: w_aW(:, :, :), w_aE(:, :, :), w_aS(:, :, :), w_aN(:, :, :)
      real(dp), allocatable :: w_aB(:, :, :), w_aF(:, :, :), w_aP(:, :, :)
 
-     ! Tableaux temporaires pré-alloués pour apply_system_matrix et MG (Zero-Allocation)
+     ! Tableaux temporaires pré-alloués pour apply_system_matrix, MG et préconditionneur (Zero-Allocation)
      real(dp), allocatable   :: u_tmp(:, :, :), v_tmp(:, :, :), w_tmp(:, :, :), p_tmp(:, :, :)
      real(dp), allocatable   :: mg_aW(:, :, :), mg_aE(:, :, :), mg_aS(:, :, :), mg_aN(:, :, :)
      real(dp), allocatable   :: mg_aB(:, :, :), mg_aF(:, :, :), mg_aP(:, :, :)
+     real(dp), allocatable   :: pre_rhs_u(:, :, :), pre_rhs_v(:, :, :), pre_rhs_w(:, :, :), pre_rhs_p(:, :, :)
+     real(dp), allocatable   :: pre_ru(:, :, :), pre_rv(:, :, :), pre_rw(:, :, :), pre_rp(:, :, :)
+     real(dp), allocatable   :: pre_pcd_tmp(:, :, :), pre_pcd_rhs(:, :, :), pre_rp_visc(:, :, :), pre_b_mg(:, :, :)
      type(halo_buffers_3d_t) :: halos
 
      ! 4 Hiérarchies Multigrille GMG 3D (El Ouafa et al. 2023 : Schur/PCD + Fu + Fv + Fw)
@@ -628,6 +631,18 @@ contains
     allocate(this%mg_aB(nx, ny, nz), source=0.0_dp)
     allocate(this%mg_aF(nx, ny, nz), source=0.0_dp)
     allocate(this%mg_aP(nx, ny, nz), source=1.0_dp)
+    allocate(this%pre_rhs_u(this%u_nx, ny, nz), source=0.0_dp)
+    allocate(this%pre_rhs_v(nx, this%v_ny, nz), source=0.0_dp)
+    allocate(this%pre_rhs_w(nx, ny, this%w_nz), source=0.0_dp)
+    allocate(this%pre_rhs_p(nx, ny, nz),        source=0.0_dp)
+    allocate(this%pre_ru(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(this%pre_rv(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(this%pre_rw(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(this%pre_rp(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(this%pre_pcd_tmp(0:nx+1, 0:ny+1, 0:nz+1), source=0.0_dp)
+    allocate(this%pre_pcd_rhs(nx, ny, nz),             source=0.0_dp)
+    allocate(this%pre_rp_visc(nx, ny, nz),             source=0.0_dp)
+    allocate(this%pre_b_mg(nx, ny, nz),                source=0.0_dp)
 
     allocate(this%halos%send_w(0:ny+1, 0:nz+1), this%halos%recv_w(0:ny+1, 0:nz+1))
     allocate(this%halos%send_e(0:ny+1, 0:nz+1), this%halos%recv_e(0:ny+1, 0:nz+1))
@@ -684,6 +699,9 @@ contains
     if (allocated(this%u_tmp))    deallocate(this%u_tmp, this%v_tmp, this%w_tmp, this%p_tmp)
     if (allocated(this%mg_aW))    deallocate(this%mg_aW, this%mg_aE, this%mg_aS, this%mg_aN, &
                                              this%mg_aB, this%mg_aF, this%mg_aP)
+    if (allocated(this%pre_rhs_u)) deallocate(this%pre_rhs_u, this%pre_rhs_v, this%pre_rhs_w, this%pre_rhs_p, &
+                                              this%pre_ru, this%pre_rv, this%pre_rw, this%pre_rp, &
+                                              this%pre_pcd_tmp, this%pre_pcd_rhs, this%pre_rp_visc, this%pre_b_mg)
     if (allocated(this%halos%send_w)) deallocate(this%halos%send_w, this%halos%recv_w, &
                                                  this%halos%send_e, this%halos%recv_e, &
                                                  this%halos%send_s, this%halos%recv_s, &

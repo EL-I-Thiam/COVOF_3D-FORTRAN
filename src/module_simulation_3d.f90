@@ -32,6 +32,7 @@ module module_simulation_3d
   use module_biofilm_3d,       only: biofilm3d_init_fields, biofilm3d_update_porous_fields, &
                                      biofilm3d_apply_rheology_and_sloughing, biofilm3d_step_growth
   use module_vtk_writer_3d,    only: vtk_writer_3d_t
+  use module_checkpoint_3d,    only: checkpoint_write_3d, checkpoint_read_3d
   implicit none
   private
 
@@ -47,6 +48,7 @@ module module_simulation_3d
      type(vtk_writer_3d_t)    :: vtk_writer
      real(dp), allocatable    :: x_vec_buf(:), rhs_vec_buf(:)
      real(dp)                 :: current_time = 0.0_dp
+     integer(ip)              :: current_step = 0_ip
      logical                  :: is_init = .false.
   contains
      procedure :: init                     => sim3d_init
@@ -78,11 +80,14 @@ contains
     type(MPI_Comm),         intent(in)    :: comm
     type(config_t),         intent(in)    :: cfg
 
-    logical :: per_x, per_y, per_z, need_phi
+    logical     :: per_x, per_y, per_z, need_phi
+    integer(ip) :: ck_step, ck_err
+    real(dp)    :: ck_time, ck_dt
 
     call this%destroy()
     this%config       = cfg
     this%current_time = 0.0_dp
+    this%current_step = 0_ip
 
     per_x = (cfg%bc_left%btype   == BC_PERIODIC .or. cfg%bc_right%btype == BC_PERIODIC)
     per_y = (cfg%bc_bottom%btype == BC_PERIODIC .or. cfg%bc_top%btype   == BC_PERIODIC)
@@ -128,6 +133,40 @@ contains
     if (cfg%compressible) then
        call comp3d_init_fields(this%fields, this%mesh, this%config)
        call compute_face_densities_3d(this%fields, this%mesh)
+    end if
+    if (len_trim(cfg%restart_file) > 0) then
+       call checkpoint_read_3d(trim(cfg%restart_file), this%mesh, this%fields, &
+                               ck_step, ck_time, ck_dt, ck_err)
+       if (ck_err /= 0_ip) then
+          if (this%mesh%rank == 0_ip) then
+             write(error_unit, '(A,A)') "ERREUR: échec lecture checkpoint MPI-IO : ", trim(cfg%restart_file)
+          end if
+          call this%destroy()
+          ok = .false.
+          return
+       end if
+       this%current_step = ck_step
+       this%current_time = ck_time
+       if (cfg%biofilm%enabled) call biofilm3d_update_porous_fields(this%fields, this%mesh, this%config)
+       if (cfg%enable_two_phase) then
+          call update_physical_properties_3d(this%fields, this%mesh, this%config)
+          call compute_curvature_and_csf_3d(this%fields, this%mesh, this%config)
+       else
+          if (cfg%turbulence%enabled) call update_turbulence_viscosity_3d(this%fields, this%mesh, this%config)
+          call compute_face_densities_3d(this%fields, this%mesh)
+          call compute_edge_viscosities_3d(this%fields, this%mesh)
+       end if
+       if (cfg%viscous_model == VISCOUS_TENSORIAL) then
+          call compute_tensorial_viscosities_3d(this%fields, this%mesh, this%config)
+       end if
+       if (cfg%compressible) then
+          call comp3d_update_thermo_properties(this%fields, this%mesh, this%config)
+       end if
+       if (this%fields%has_nm1) then
+          this%fields%rho_u_old = this%fields%rho_u
+          this%fields%rho_v_old = this%fields%rho_v
+          this%fields%rho_w_old = this%fields%rho_w
+       end if
     end if
     call apply_velocity_bc_3d(this%fields, this%mesh, this%config)
     call apply_thermal_bc_3d(this%fields, this%mesh, this%config)
@@ -760,8 +799,9 @@ contains
   subroutine sim3d_run(this)
     class(simulation_3d_t), intent(inout) :: this
 
-    integer(ip) :: step, lin_iters
+    integer(ip) :: step, lin_iters, ck_err
     real(dp)    :: t, dt, max_div, diff_u, diff_loc
+    character(len=512) :: ck_path
 
     if (.not. this%is_init) return
 
@@ -775,18 +815,22 @@ contains
        return
     end if
 
-    if (this%config%write_csv .or. this%config%vtk_interval > 0_ip) then
+    if (this%config%write_csv .or. this%config%vtk_interval > 0_ip .or. &
+        this%config%checkpoint_interval > 0_ip) then
        call this%vtk_writer%init(this%mesh, this%config%output_dir, this%config%case_name, this%config%vtk_binary)
     end if
 
-    t    = 0.0_dp
-    step = 0_ip
+    t    = this%current_time
+    step = this%current_step
+    dt   = this%config%dt
     do while (t < this%config%t_final - 1.0e-12_dp)
        dt = this%compute_time_step()
        if (t + dt > this%config%t_final) dt = this%config%t_final - t
 
        step = step + 1_ip
        t    = t + dt
+       this%current_step = step
+       this%current_time = t
 
        call this%step_navier_stokes(dt, lin_iters, max_div)
 
@@ -794,6 +838,13 @@ contains
           if (mod(step, this%config%vtk_interval) == 0_ip) then
              call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
              call write_vof_markers_vtk_3d(this%mesh, this%config, step)
+          end if
+       end if
+       if (this%config%checkpoint_interval > 0_ip) then
+          if (mod(step, this%config%checkpoint_interval) == 0_ip) then
+             write(ck_path, '(A,"/",A,"_ckpt_",I6.6,".bin")') &
+                  trim(this%config%output_dir), trim(this%config%case_name), step
+             call checkpoint_write_3d(trim(ck_path), this%mesh, this%fields, step, t, dt, ck_err)
           end if
        end if
        if (this%config%write_csv) then
@@ -819,6 +870,13 @@ contains
        if (mod(step, this%config%vtk_interval) /= 0_ip) then
           call this%vtk_writer%write_step(this%mesh, this%fields, step, t)
           call write_vof_markers_vtk_3d(this%mesh, this%config, step)
+       end if
+    end if
+    if (this%config%checkpoint_interval > 0_ip .and. step > 0_ip) then
+       if (mod(step, this%config%checkpoint_interval) /= 0_ip) then
+          write(ck_path, '(A,"/",A,"_ckpt_",I6.6,".bin")') &
+               trim(this%config%output_dir), trim(this%config%case_name), step
+          call checkpoint_write_3d(trim(ck_path), this%mesh, this%fields, step, t, dt, ck_err)
        end if
     end if
   end subroutine sim3d_run

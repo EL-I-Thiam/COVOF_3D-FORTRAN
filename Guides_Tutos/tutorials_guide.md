@@ -749,3 +749,50 @@ for P in 1 2 4; do mpirun -np $P ./build_release/bench_s4_hpc_scaling_3d --weak;
 - **`R19` (Onde acoustique 3D, `np=4`)** : `dp_ring = 12.3 Pa`, asymétrie sphérique **`4.0e-12`**, parité MPI **`3.25e-08`** en `0,57 s`.
 - **`R20` (Multiphysique 3D complète, `np=4`)** : `maxB = 0.561`, `max_mut = 1.0e-01`, `div = 1.96e-07`, parité MPI **`7.81e-04`** en `0,47 s`.
 - **Scaling fort $64^3$ (Apple M1 P-cores)** : `BT_PCD_GMG` converge en **`8,40 it/pas`** (invariants `np=1, 2, 4`), soit **2,67× moins d'itérations** et **2,35× à 3,05× plus rapide** que `BT_SBP_GMG` (`4,43 s/pas` à `np=2`). Voir `docs/RAPPORT_VALIDATION_S4_HPC_RELEASE.md`.
+
+---
+
+## Tutoriel T15 — Production HPC `v1.0.0` : Checkpoint / Restart Cross-Topologie MPI-IO
+
+Ce tutoriel montre comment découper un calcul 3D long en deux soumissions HPC avec changement du nombre de cœurs (`np=4` $\to$ `np=8`) sans aucune perte de précision (y compris avec les schémas multi-pas `GEAR/BDF2` et `AB2`).
+
+### 1. Première soumission (`np=4`) avec sauvegarde MPI-IO
+Ajoutez dans le bloc `"output"` du fichier JSON :
+```json
+{
+  "output": {
+    "directory": "out_prod_3d",
+    "case_name": "cavity_re400_3d",
+    "vtk_interval": 100,
+    "checkpoint_interval": 50
+  }
+}
+```
+```bash
+mpirun -np 4 ./bin/covof3d_fortran run_part1.json
+# Produit : out_prod_3d/cavity_re400_3d_ckpt_000050.bin
+```
+
+### 2. Reprise sur une topologie différente (`np=8`)
+Conservez le même maillage `(nx, ny, nz)`, augmentez `"time.t_final"` et pointez `"output.restart_file"` vers le fichier binaire :
+```json
+{
+  "time": { "dt": 0.01, "t_final": 1.0, "time_scheme": "GEAR" },
+  "output": {
+    "directory": "out_prod_3d",
+    "case_name": "cavity_re400_3d",
+    "vtk_interval": 100,
+    "checkpoint_interval": 50,
+    "restart_file": "out_prod_3d/cavity_re400_3d_ckpt_000050.bin"
+  }
+}
+```
+```bash
+mpirun -np 8 ./bin/covof3d_fortran run_part2.json
+```
+
+### 3. Vérification automatisée (`CTest`)
+```bash
+ctest --test-dir build -R "s5_" --output-on-failure -V
+# Vérifie np=4 -> np=8 exact à 1.6e-15..2.1e-14 sur [u,v,w,p,T] + B1/B2/B3 production
+```
