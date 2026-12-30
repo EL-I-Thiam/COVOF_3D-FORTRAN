@@ -86,7 +86,7 @@ if(COVOF3D_ENABLE_TESTS)
     target_link_libraries(test_f18_mpi_smoke PRIVATE covof3d_core MPI::MPI_Fortran)
     add_test(
         NAME s0_smoke_f18_mpi_4ranks
-        COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 $<TARGET_FILE:test_f18_mpi_smoke>
+        COMMAND ${MPIEXEC_EXECUTABLE} --oversubscribe ${MPIEXEC_NUMPROC_FLAG} 4 $<TARGET_FILE:test_f18_mpi_smoke>
     )
 
     add_executable(test_eos_config_3d tests/test_eos_config_3d.f90)

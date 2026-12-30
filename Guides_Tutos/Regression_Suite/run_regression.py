@@ -230,7 +230,7 @@ def run_one_execution(
     cfg_path = CASES_DIR / f"{case_id}_{tag}.json"
     cfg_path.write_text(json.dumps(run_cfg, indent=2), encoding="utf-8")
 
-    cmd = ["mpirun", "-np", str(np_procs), str(BINARY_PATH), str(cfg_path)]
+    cmd = ["mpirun", "--oversubscribe", "-np", str(np_procs), str(BINARY_PATH), str(cfg_path)]
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)

@@ -38,13 +38,19 @@ jobs:
         env:
           OMPI_ALLOW_RUN_AS_ROOT: "1"
           OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+          PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"
+          OMPI_MCA_btl_vader_single_copy_mechanism: "none"
         run: |
-          ctest --test-dir build_debug --output-on-failure
+          ctest --test-dir build_debug --output-on-failure --timeout 300
 
       - name: Build Release (-O3 -Werror) & Run Quick End-to-End Regression Suite
         env:
           OMPI_ALLOW_RUN_AS_ROOT: "1"
           OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+          PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"
+          OMPI_MCA_btl_vader_single_copy_mechanism: "none"
         run: |
           cd Guides_Tutos/Regression_Suite
           ./run_regression.sh --build --mode quick
