@@ -30,7 +30,9 @@ Guides_Tutos/Regression_Suite/output/
 *.pvtr
 *.vtk
 *.csv
-!docs/**/*.csv
+
+# Documentation locale (rapports internes non poussés sur le dépôt distant)
+/docs/
 
 __pycache__/
 *.pyc
